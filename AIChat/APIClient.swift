@@ -27,6 +27,43 @@ struct APIError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// Decodes one OpenAI-compatible SSE data event. Protocol failures are explicit.
+enum StreamEvent {
+    case delta(content: String, thinking: String)
+    case done
+    case metadata
+
+    static func parse(_ payload: String) throws -> StreamEvent {
+        if payload == "[DONE]" { return .done }
+        guard let data = payload.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw APIError(message: "Повреждённый ответ сервера (1001).", retryable: false, code: 1001)
+        }
+        if let error = root["error"] {
+            let details = error as? [String: Any]
+            let code = (details?["code"] as? Int) ?? Int(details?["code"] as? String ?? "") ?? 1002
+            throw APIError(message: details?["message"] as? String ?? "Ошибка потока: \(error)", retryable: code == 429 || (500...599).contains(code), code: code)
+        }
+        guard let choices = root["choices"] as? [[String: Any]] else {
+            throw APIError(message: "Неподдерживаемый формат ответа (1003).", retryable: false, code: 1003)
+        }
+        guard let choice = choices.first else { return .metadata } // usage-only chunk
+        let delta = (choice["delta"] ?? choice["message"]) as? [String: Any] ?? [:]
+        if let content = delta["content"], !(content is NSNull), !(content is String) {
+            throw APIError(message: "Модель вернула неподдерживаемый тип содержимого (1003).", retryable: false, code: 1003)
+        }
+        let content = delta["content"] as? String ?? ""
+        let thinking = (delta["reasoning_content"] ?? delta["reasoning"] ?? delta["thinking"]) as? String ?? ""
+        if !content.isEmpty || !thinking.isEmpty { return .delta(content: content, thinking: thinking) }
+        if let reason = choice["finish_reason"] as? String {
+            if reason == "length" { throw APIError(message: "Ответ обрезан лимитом модели (1005).", retryable: false, code: 1005) }
+            if reason == "content_filter" { throw APIError(message: "Провайдер остановил ответ фильтром (1006).", retryable: false, code: 1006) }
+            return .done
+        }
+        return .metadata
+    }
+}
+
 class APIClient {
     static func complete(settings: SettingsStore, model: String, system: String, user: String) async -> String? {
         guard let url = URL(string: settings.cleanBaseURL + "/chat/completions") else { return nil }
@@ -75,7 +112,7 @@ class APIClient {
             await MainActor.run { settings.modelsError = error.localizedDescription; settings.connectionOK = false; settings.isLoadingModels = false }
         }
     }
-    static func streamChat(settings: SettingsStore, messages: [ChatMessage], onContent: @escaping (String) -> Void, onThinking: @escaping (String) -> Void) async throws {
+    static func chatRequest(settings: SettingsStore, messages: [ChatMessage]) throws -> URLRequest {
         guard let url = URL(string: settings.cleanBaseURL + "/chat/completions") else { throw URLError(.badURL) }
         let clean = messages.filter { !$0.isError && !($0.role == "assistant" && $0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
         let trimmed = Array(clean.suffix(30))
@@ -97,7 +134,13 @@ class APIClient {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !settings.apiKey.isEmpty { req.setValue("Bearer \(settings.apiKey)", forHTTPHeaderField: "Authorization") }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        return req
+    }
+
+    static func streamChat(request: URLRequest, onContent: @escaping @MainActor (String) -> Void, onThinking: @escaping @MainActor (String) -> Void) async throws {
+        try Task.checkCancellation()
+        let (bytes, resp) = try await URLSession.shared.bytes(for: request)
         guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         if http.statusCode != 200 {
             var errText = ""
@@ -105,14 +148,37 @@ class APIClient {
             let code = http.statusCode
             throw APIError(message: "HTTP \(code): \(String(errText.prefix(500)))", retryable: code == 429 || code >= 500, code: code)
         }
+        var receivedContent = false
+        var finished = false
+        let isSSE = http.value(forHTTPHeaderField: "Content-Type")?.contains("text/event-stream") == true
+        var jsonBody = ""
         for try await line in bytes.lines {
-            if Task.isCancelled { break }
-            var payload = line.trimmingCharacters(in: .whitespaces)
-            if payload.hasPrefix("data:") { payload = String(payload.dropFirst(5)).trimmingCharacters(in: .whitespaces) }
-            if payload.isEmpty || payload == "[DONE]" { if payload == "[DONE]" { break }; continue }
-            guard payload.hasPrefix("{"), let data = payload.data(using: .utf8), let delta = try? JSONDecoder().decode(StreamDelta.self, from: data), let d = delta.choices?.first?.delta ?? delta.choices?.first?.message else { continue }
-            if let t = d.reasoning_content ?? d.reasoning ?? d.thinking, !t.isEmpty { onThinking(t) }
-            if let c = d.content, !c.isEmpty { onContent(c) }
+            try Task.checkCancellation()
+            if !isSSE && !line.hasPrefix("data:") { jsonBody += line; continue }
+            guard line.hasPrefix("data:") else { continue } // comments/event/id fields
+            let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            guard !payload.isEmpty else { continue }
+            switch try StreamEvent.parse(payload) {
+            case .delta(let content, let thinking):
+                if !thinking.isEmpty { await onThinking(thinking) }
+                if !content.isEmpty { receivedContent = true; await onContent(content) }
+            case .done: finished = true
+            case .metadata: break
+            }
+            if payload == "[DONE]" { break }
         }
+        if !jsonBody.isEmpty {
+            switch try StreamEvent.parse(jsonBody) {
+            case .delta(let content, let thinking):
+                if !thinking.isEmpty { await onThinking(thinking) }
+                if !content.isEmpty { receivedContent = true; await onContent(content) }
+                finished = true
+            case .done: finished = true
+            case .metadata: break
+            }
+        }
+        try Task.checkCancellation()
+        guard receivedContent else { throw APIError(message: "Модель не прислала текст ответа (1004).", retryable: true, code: 1004) }
+        guard finished else { throw APIError(message: "Поток оборвался. Ответ сохранён не полностью (1007).", retryable: true, code: 1007) }
     }
 }

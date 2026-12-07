@@ -20,23 +20,20 @@ struct SettingsView: View {
                 }
                 Section("Школьный режим") {
                     Toggle("Включён (6 класс)", isOn: $settings.schoolMode)
-                    Toggle("Режим «Вся контрольная»", isOn: $settings.examMode)
                     Toggle("Проверка второй моделью", isOn: $settings.verifyAnswers)
                     if settings.verifyAnswers { Picker("Проверяющая модель", selection: $settings.checkerModel) { Text("Авто (другая модель)").tag(""); ForEach(settings.availableModels.filter { $0.id != settings.selectedModel }) { Text($0.id).tag($0.id) } } }
                     Picker("Предмет", selection: $settings.schoolSubject) { ForEach(SchoolSkills.subjects, id: \.self) { Text($0).tag($0) } }
                     Picker("Формат", selection: $settings.schoolFormat) { ForEach(SchoolSkills.formats, id: \.self) { Text($0).tag($0) } }
                     Text("Режимы ответов — только три: «Краткие ответы» — только ответ, «Ответы с решением» — шаги и ответ, «Подробные ответы» — объяснение, шаги и ответ. Для кратких температура автоматически не выше 0.2.").font(.caption).foregroundStyle(.secondary)
                 }
-                Section("Голос, офлайн, ЦДЗ как человек") {
+                Section("Голос и архив") {
                     Toggle("Голосовые ответы", isOn: $settings.voiceMode)
-                    Toggle("ЦДЗ как человек (паузы 8-25 сек)", isOn: $settings.humanCDZ)
-                    Toggle("Офлайн: формулы, оценки и прошлые ответы без сети", isOn: $settings.offlineMode)
-                    Text("База ЦДЗ: решённое задание сохраняется локально и в следующий раз берётся за секунду, без запроса к ИИ.").font(.caption).foregroundStyle(.secondary)
+                    Text("История, архив решений, формулы и калькуляторы доступны без сети. Новые ответы требуют подключения. Сохранённые ответы не подставляются вместо нового запроса.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Меллстрой") {
                     Toggle("Тема Меллстроя", isOn: $settings.mellstroyMode)
                     Picker("Обои чата", selection: $settings.mellWallpaper) { ForEach(Mellstroy.wallpapers, id: \.self) { Text($0).tag($0) } }
-                    Text("Аватарка с Меллом, все иконки, мемы на обоях и пустом экране, оранжево-красный акцент. На ответы и правило 90% не влияет.").font(.caption).foregroundStyle(.secondary)
+                    Text("Фотоаватар и фото-реакции на обоях. Оформление фанатское; ответы пишет выбранная модель. На ответы тема не влияет.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Системный промт") { TextEditor(text: $settings.systemPrompt).frame(minHeight: 120) }
                 Section("Генерация") { HStack { Text("Температура"); Slider(value: $settings.temperature, in: 0...2, step: 0.1); Text(String(format: "%.1f", settings.temperature)) } }

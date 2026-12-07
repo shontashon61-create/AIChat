@@ -10,7 +10,7 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let session = store.current ?? store.sessions.first { ChatView(session: session) } else { VStack(spacing: 16) { Text("Чем помочь?").font(.title2.bold()); Button("Новый чат") { _ = store.newChat() }.buttonStyle(.borderedProminent) } }
+                if let session = store.current ?? store.sessions.first { ChatView(sessionID: session.id).id(session.id) } else { VStack(spacing: 16) { Text("Чем помочь?").font(.title2.bold()); Button("Новый чат") { _ = store.newChat() }.buttonStyle(.borderedProminent) } }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button { showHistory = true } label: { Image(systemName: settings.mellstroyMode ? (Mellstroy.icons["history"] ?? "clock.arrow.circlepath") : "sidebar.left") } }
@@ -22,6 +22,7 @@ struct ContentView: View {
         .sheet(isPresented: $showHistory) { HistoryView() }
         .sheet(isPresented: $showMesh) { MeshView() }
         .sheet(isPresented: $showTools) { NavigationStack { SchoolToolsView() } }
+        .alert("История чатов", isPresented: Binding(get: { store.storageError != nil }, set: { if !$0 { store.storageError = nil } })) { Button("Понятно") { store.storageError = nil } } message: { Text(store.storageError ?? "") }
         .task { if store.sessions.isEmpty { _ = store.newChat() }; await APIClient.fetchModels(settings: settings) }
     }
 }

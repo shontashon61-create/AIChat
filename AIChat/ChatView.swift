@@ -4,7 +4,11 @@ import UIKit
 struct ChatView: View {
     @EnvironmentObject var settings: SettingsStore
     @EnvironmentObject var store: ChatStore
-    @State var session: ChatSession
+    let sessionID: UUID
+    var session: ChatSession {
+        get { store.sessions.first(where: { $0.id == sessionID }) ?? ChatSession(title: "Чат удалён") }
+        nonmutating set { store.update(newValue) }
+    }
     @State private var input = ""
     @State private var attachments: [Attachment] = []
     @State private var isSending = false
@@ -18,6 +22,7 @@ struct ChatView: View {
     @State private var isAtBottom = true
     @FocusState private var inputFocused: Bool
     @State private var streamTask: Task<Void, Never>?
+    @State private var generationID: UUID?
     @State private var emptyMeme = Mellstroy.randomEmpty()
     @State private var emptyJoke = Mellstroy.jokes.randomElement() ?? ""
     @StateObject private var speaker = VoiceSpeaker()
@@ -43,8 +48,6 @@ struct ChatView: View {
                                     Group { if settings.mellstroyMode { MellAvatarView(size: 72) } else { Image(systemName: "sparkles").font(.system(size: 40)) } }
                                     Text(settings.mellstroyMode ? emptyMeme.0 : "Чем помочь?").font(.title2.bold())
                                     Text(settings.mellstroyMode ? emptyMeme.1 : (settings.selectedModel.isEmpty ? "Выберите модель в меню сверху" : settings.selectedModel)).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                                    if settings.mellstroyMode { Text(emptyJoke).font(.caption2).foregroundStyle(Mellstroy.accent2) }
-                                    Text(settings.selectedModel.isEmpty ? "Выберите модель в меню сверху" : settings.selectedModel).font(.caption2).foregroundStyle(.secondary)
                                     HStack(spacing: 8) {
                                         Button("Кратко") { settings.schoolFormat = "Краткие ответы"; inputFocused = true }
                                         Button("С решением") { settings.schoolFormat = "Ответы с решением"; inputFocused = true }
@@ -90,7 +93,9 @@ struct ChatView: View {
         .sheet(isPresented: $showCamera) { CameraPicker(onPick: addAttachment) }
         .sheet(item: $previewAttachment) { a in AttachmentPreviewView(attachment: a) }
         .alert("Ошибка", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) { Button("OK") {} } message: { Text(errorText ?? "") }
-        .onChange(of: store.currentId) { _ in if let s = store.sessions.first(where: { $0.id == store.currentId }) { session = s; isAtBottom = true } }
+        .onDisappear { stopGeneration() }
+        .onAppear { if let draft = store.drafts.removeValue(forKey: sessionID) { input = draft } }
+        .onChange(of: store.drafts[sessionID]) { draft in if let draft { input = draft; store.drafts.removeValue(forKey: sessionID) } }
     }
     var statusText: String {
         if retryAttempt > 1 {
@@ -133,9 +138,7 @@ struct ChatView: View {
         let content = text.isEmpty ? "Реши задание с фото" : text
         session.messages.append(ChatMessage(role: "user", content: content, attachments: attachments))
         if session.title == "Новый чат" || session.title.isEmpty { let t = text.isEmpty ? "Фото" : text; session.title = t.count > 36 ? String(t.prefix(36)) + "…" : t }
-        let hadAttachments = !attachments.isEmpty
         store.update(session); input = ""; attachments = []; isAtBottom = true
-        if settings.offlineMode, !hadAttachments, let cached = OfflineCache.loadAnswer(for: content) { session.messages.append(ChatMessage(role: "assistant", content: cached + "\n\n(офлайн: ответ из прошлых решений)", model: settings.selectedModel)); store.update(session); return }
         startAssistantReply()
     }
     func isRetryable(_ error: Error) -> Bool {
@@ -146,7 +149,7 @@ struct ChatView: View {
             default: return false
             }
         }
-        return true
+        return false
     }
     func friendlyError(_ error: Error?) -> String {
         guard let e = error else { return "Неизвестная ошибка. Попробуйте ещё раз." }
@@ -155,65 +158,96 @@ struct ChatView: View {
         if raw.contains("404") { return "Модель не найдена (404). Выберите другую модель в меню сверху." }
         if raw.contains("429") { return "Слишком много запросов (429). Сервер перегружен, подождите минуту." }
         if raw.contains("402") { return "Лимит провайдера исчерпан (402). Проверьте баланс PositionAPI." }
-        if isRetryable(e) { return "Не удалось после 15 попыток: " + raw }
+        if isRetryable(e) { return "Запрос прерван: " + raw }
         return "Ошибка: " + raw + ". Проверьте Base URL, ключ и модель."
     }
     func startAssistantReply() {
+        let history = session.messages
+        let request: URLRequest
+        do { request = try APIClient.chatRequest(settings: settings, messages: history) }
+        catch { errorText = error.localizedDescription; return }
+        let reply = ChatMessage(role: "assistant", content: "", model: settings.selectedModel)
+        let runID = UUID()
+        generationID = runID
         isSending = true
         retryAttempt = 1
         retryDelay = 0
-        session.messages.append(ChatMessage(role: "assistant", content: "", model: settings.selectedModel))
+        session.messages.append(reply)
         store.update(session)
-        let history = Array(session.messages.dropLast())
-        streamTask = Task {
+        let subject = settings.schoolSubject == "Авто" ? SchoolSkills.detectSubject(text: history.last?.content ?? "") : settings.schoolSubject
+        streamTask = Task { @MainActor in
             var finalError: Error?
             for attempt in 1...15 {
-                await MainActor.run {
-                    retryAttempt = attempt
-                    if attempt > 1 {
-                        retryDelay = min(8, 1 << (attempt - 2))
-                        if let idx = session.messages.indices.last, session.messages[idx].content.isEmpty { session.messages[idx].thinking = nil; session.messages[idx].isError = false; session.messages[idx].errorCode = 0 }
-                    }
+                guard !Task.isCancelled, generationID == runID else { return }
+                retryAttempt = attempt
+                retryDelay = 0
+                if attempt > 1 {
+                    store.updateMessage(sessionID: sessionID, messageID: reply.id) { $0.thinking = nil }
                 }
                 do {
-                    try await APIClient.streamChat(settings: settings, messages: history, onContent: { chunk in DispatchQueue.main.async { guard let idx = session.messages.indices.last else { return }; session.messages[idx].content += chunk } }, onThinking: { chunk in DispatchQueue.main.async { guard let idx = session.messages.indices.last else { return }; session.messages[idx].thinking = (session.messages[idx].thinking ?? "") + chunk } })
-                    let spoken = await MainActor.run { store.update(session); isSending = false; retryAttempt = 0; retryDelay = 0; return session.messages.last?.content ?? "" }
-                    if settings.offlineMode, !spoken.isEmpty, let q = history.last(where: { $0.role == "user" })?.content { OfflineCache.saveAnswer(spoken, for: q) }
+                    try await APIClient.streamChat(request: request, onContent: { chunk in
+                        guard generationID == runID else { return }
+                        store.updateMessage(sessionID: sessionID, messageID: reply.id) { $0.content += chunk }
+                    }, onThinking: { chunk in
+                        guard generationID == runID else { return }
+                        store.updateMessage(sessionID: sessionID, messageID: reply.id) { $0.thinking = ($0.thinking ?? "") + chunk }
+                    })
+                    guard !Task.isCancelled, generationID == runID else { return }
+                    let spoken = session.messages.first(where: { $0.id == reply.id })?.content ?? ""
+                    if !spoken.isEmpty, let question = history.last(where: { $0.role == "user" }) {
+                        FinalTools.archiveSave(subject: subject, text: question.content, answer: spoken)
+                    }
+                    if settings.verifyAnswers, history.last?.attachments.isEmpty == true,
+                       let verdict = await APIClient.verifyAnswer(settings: settings, question: history.last?.content ?? "", answer: spoken),
+                       !Task.isCancelled, generationID == runID {
+                        store.updateMessage(sessionID: sessionID, messageID: reply.id) { $0.content += "\n\n" + verdict }
+                    }
+                    guard generationID == runID else { return }
+                    isSending = false; retryAttempt = 0; retryDelay = 0; generationID = nil
                     if settings.voiceMode, !spoken.isEmpty { speaker.speak(spoken) }
                     return
                 } catch {
-                    if Task.isCancelled { await MainActor.run { store.update(session); isSending = false; retryAttempt = 0; retryDelay = 0 }; return }
+                    if Task.isCancelled || generationID != runID { return }
                     finalError = error
-                    let partial = await MainActor.run { session.messages.last?.content.isEmpty == false }
+                    let partial = session.messages.first(where: { $0.id == reply.id })?.content.isEmpty == false
                     if !isRetryable(error) || partial || attempt >= 15 { break }
                     let delay = Double(min(8, 1 << (attempt - 1)))
-                    await MainActor.run { retryDelay = Int(delay) }
-                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    retryDelay = Int(delay)
+                    do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                    catch { return }
                 }
             }
-            await MainActor.run {
-                if let idx = session.messages.indices.last {
-                    if session.messages[idx].content.isEmpty { session.messages[idx].content = friendlyError(finalError) }
-                    session.messages[idx].isError = true
-                    if let api = finalError as? APIError { session.messages[idx].errorCode = api.code }
-                    else if let url = finalError as? URLError { session.messages[idx].errorCode = url.code.rawValue }
-                    else if let ns = finalError as NSError? { session.messages[idx].errorCode = ns.code }
-                }
-                store.update(session); isSending = false; retryAttempt = 0; retryDelay = 0
+            guard generationID == runID else { return }
+            store.updateMessage(sessionID: sessionID, messageID: reply.id) { message in
+                if message.content.isEmpty { message.content = friendlyError(finalError) }
+                message.isError = true
+                message.errorCode = (finalError as? APIError)?.code ?? (finalError as NSError?)?.code ?? 0
             }
+            isSending = false; retryAttempt = 0; retryDelay = 0; generationID = nil
         }
     }
-    func stopGeneration() { streamTask?.cancel(); streamTask = nil; isSending = false; retryAttempt = 0; retryDelay = 0; speaker.stop(); store.update(session) }
+    func stopGeneration() {
+        if isSending, let reply = session.messages.last, reply.role == "assistant" {
+            store.updateMessage(sessionID: sessionID, messageID: reply.id) {
+                if $0.content.isEmpty { $0.content = "Генерация остановлена." }
+                $0.isError = true; $0.errorCode = URLError.cancelled.rawValue
+            }
+        }
+        generationID = nil; streamTask?.cancel(); streamTask = nil
+        isSending = false; retryAttempt = 0; retryDelay = 0; speaker.stop(); store.saveNow()
+    }
     func regenerate() {
         guard !isSending else { return }
         while session.messages.last?.role == "assistant" { session.messages.removeLast() }
         guard session.messages.last?.role == "user" else { return }
         store.update(session); startAssistantReply()
     }
-    func deleteMessage(_ msg: ChatMessage) { session.messages.removeAll { $0.id == msg.id }; store.update(session) }
+    func deleteMessage(_ msg: ChatMessage) { stopGeneration(); session.messages.removeAll { $0.id == msg.id }; store.update(session) }
     func editMessage(_ msg: ChatMessage) {
         guard msg.role == "user", let idx = session.messages.firstIndex(where: { $0.id == msg.id }) else { return }
+        stopGeneration()
         input = msg.content
+        attachments = msg.attachments
         session.messages.removeSubrange(idx...)
         store.update(session)
     }
@@ -256,7 +290,7 @@ struct MessageRow: View {
     let onSpeak: (String) -> Void
     var body: some View {
         VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: 6) {
-            if message.role == "assistant" && settings.mellstroyMode { HStack(spacing: 6) { MellAvatarView(size: 28); Text("Мелл").font(.caption.bold()).foregroundStyle(Mellstroy.accent2) } }
+            if message.role == "assistant" && settings.mellstroyMode { HStack(spacing: 6) { MellAvatarView(size: 28); Text("Помощник").font(.caption.bold()).foregroundStyle(.secondary) } }
             if let thinking = message.thinking, !thinking.isEmpty, message.role == "assistant" { DisclosureGroup("Раздумывание", isExpanded: $showThinking) { Text(thinking).font(.caption).foregroundStyle(.secondary) }.padding(10).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12)) }
             ForEach(message.attachments) { a in Button { onPreview(a) } label: { AttachmentThumbView(attachment: a) } }
             Group { if message.role == "assistant" { MarkdownView(text: message.content.isEmpty ? "..." : message.content) } else { Text(message.content.isEmpty ? "..." : message.content) } }

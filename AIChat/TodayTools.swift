@@ -21,9 +21,9 @@ enum TodayTools {
     static func renumber(_ lines: [String]) -> String { return lines.enumerated().map { "№" + String($0.offset + 1) + ". " + $0.element }.joined(separator: "\n") }
     static func tableCells(_ text: String) -> [String] { return text.components(separatedBy: "\n").filter { $0.contains("|") && !$0.contains("---") }.flatMap { $0.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } } }
     static func notebookOCRPrompt() -> String { return "Перепиши фото рукописной тетради в чистый печатный текст по строкам, сохраняя все числа и формулы. Нечитаемое по правилу 90%: Непонятно именно это задание, укажи строку." }
-    static func todayText(items: [ArchiveItem]) -> String { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; let today = f.string(from: Date()); let todays = items.filter { $0.date == today }; let use = todays.isEmpty ? items : todays; return use.map { $0.subject + "\n" + $0.answer }.joined(separator: "\n\n") }
+    static func todayText(items: [ArchiveItem]) -> String { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; let today = f.string(from: Date()); return items.filter { $0.date == today }.map { $0.subject + "\n" + $0.answer }.joined(separator: "\n\n") }
     static func searchArchive(query: String, items: [ArchiveItem]) -> [ArchiveItem] { let q = query.lowercased(); if q.isEmpty { return items }; return items.filter { $0.subject.lowercased().contains(q) || $0.text.lowercased().contains(q) || $0.answer.lowercased().contains(q) } }
     static func folder(for text: String) -> String { return SchoolSkills.detectSubject(text: text) }
     static func grouped(_ items: [ArchiveItem]) -> [String: [ArchiveItem]] { return Dictionary(grouping: items, by: { $0.subject }) }
-    static func cdzHistoryText(total: Int, solved: Int) -> String { return "19. ЦДЗ решено через базу: " + String(solved) + ", осталось: " + String(max(total - solved, 0)) }
+    static func cdzHistoryText(total: Int, solved: Int) -> String { return "Заданий загружено: \(total). Ответов в локальной базе: \(solved). Статус сдачи проверяй в МЭШ." }
 }

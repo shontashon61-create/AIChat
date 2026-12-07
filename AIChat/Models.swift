@@ -21,6 +21,30 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var createdAt = Date()
     var isError: Bool = false
     var errorCode: Int = 0
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, content, thinking, attachments, model, createdAt, isError, errorCode
+    }
+
+    init(role: String, content: String, attachments: [Attachment] = [], model: String? = nil) {
+        self.role = role
+        self.content = content
+        self.attachments = attachments
+        self.model = model
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        role = try c.decode(String.self, forKey: .role)
+        content = try c.decode(String.self, forKey: .content)
+        thinking = try c.decodeIfPresent(String.self, forKey: .thinking)
+        attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        isError = try c.decodeIfPresent(Bool.self, forKey: .isError) ?? false
+        errorCode = try c.decodeIfPresent(Int.self, forKey: .errorCode) ?? 0
+    }
 }
 
 struct ChatSession: Identifiable, Codable, Equatable {
@@ -30,6 +54,17 @@ struct ChatSession: Identifiable, Codable, Equatable {
     var createdAt = Date()
     var isPinned: Bool = false
     var lastPreview: String { messages.last?.content.prefix(80).description ?? "" }
+
+    enum CodingKeys: String, CodingKey { case id, title, messages, createdAt, isPinned }
+    init(title: String) { self.title = title }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Чат"
+        messages = try c.decodeIfPresent([ChatMessage].self, forKey: .messages) ?? []
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+    }
 }
 
 struct AIModel: Identifiable, Codable, Equatable, Hashable {
@@ -82,10 +117,16 @@ class SettingsStore: ObservableObject {
 }
 
 class ChatStore: ObservableObject {
+    @Published var drafts: [UUID: String] = [:]
     @Published var sessions: [ChatSession] = []
     @Published var currentId: UUID?
-    private let fileURL: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("chats.json")
-    init() { load() }
+    @Published var storageError: String?
+    private let fileURL: URL
+    private let saveQueue = DispatchQueue(label: "AIChat.history", qos: .utility)
+    init(fileURL: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("chats.json")) {
+        self.fileURL = fileURL
+        load()
+    }
     var current: ChatSession? { sessions.first { $0.id == currentId } }
     func newChat() -> ChatSession {
         if let first = sessions.first, first.messages.isEmpty { currentId = first.id; return first }
@@ -96,7 +137,15 @@ class ChatStore: ObservableObject {
         return s
     }
     func update(_ session: ChatSession) {
-        if let i = sessions.firstIndex(where: { $0.id == session.id }) { sessions[i] = session } else { sessions.insert(session, at: 0) }
+        // A late stream callback must never resurrect a deleted chat.
+        guard let i = sessions.firstIndex(where: { $0.id == session.id }) else { return }
+        sessions[i] = session
+        save()
+    }
+    func updateMessage(sessionID: UUID, messageID: UUID, _ change: (inout ChatMessage) -> Void) {
+        guard let s = sessions.firstIndex(where: { $0.id == sessionID }),
+              let m = sessions[s].messages.firstIndex(where: { $0.id == messageID }) else { return }
+        change(&sessions[s].messages[m])
         save()
     }
     func delete(_ id: UUID) {
@@ -127,17 +176,40 @@ class ChatStore: ObservableObject {
         saveWork?.cancel()
         let snapshot = sessions
         let url = fileURL
-        let work = DispatchWorkItem { do { try JSONEncoder().encode(snapshot).write(to: url, options: .atomic) } catch { print("save error", error) } }
+        let work = DispatchWorkItem { [weak self] in
+            do { try JSONEncoder().encode(snapshot).write(to: url, options: .atomic) }
+            catch { let message = error.localizedDescription; DispatchQueue.main.async { self?.storageError = "История не сохранена: " + message } }
+        }
         saveWork = work
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4, execute: work)
+        saveQueue.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
     func saveNow() {
         saveWork?.cancel()
-        do { try JSONEncoder().encode(sessions).write(to: fileURL, options: .atomic) } catch { print("save error", error) }
+        let snapshot = sessions
+        do { try saveQueue.sync { try JSONEncoder().encode(snapshot).write(to: fileURL, options: .atomic) } }
+        catch { storageError = "История не сохранена: " + error.localizedDescription }
     }
     func load() {
+        if !FileManager.default.fileExists(atPath: fileURL.path) {
+            let old = fileURL.deletingLastPathComponent().appendingPathComponent("chats.corrupted.json")
+            if let d = try? Data(contentsOf: old), let v = try? JSONDecoder().decode([ChatSession].self, from: d) {
+                sessions = v; currentId = v.first?.id; saveNow(); return
+            }
+        }
         guard let d = try? Data(contentsOf: fileURL) else { return }
         if let v = try? JSONDecoder().decode([ChatSession].self, from: d) { sessions = v; currentId = v.first?.id; return }
-        try? FileManager.default.moveItem(at: fileURL, to: fileURL.deletingLastPathComponent().appendingPathComponent("chats.corrupted.json"))
+        let backup = fileURL.deletingLastPathComponent().appendingPathComponent("chats-recovery-\(UUID().uuidString).json")
+        do {
+            try d.write(to: backup, options: .atomic)
+            // Recover intact sessions independently; never discard the original bytes.
+            if let entries = try JSONSerialization.jsonObject(with: d) as? [[String: Any]] {
+                sessions = entries.compactMap { entry in
+                    guard let data = try? JSONSerialization.data(withJSONObject: entry) else { return nil }
+                    return try? JSONDecoder().decode(ChatSession.self, from: data)
+                }
+                currentId = sessions.first?.id
+            }
+            storageError = "Часть истории не читается. Восстановлено чатов: \(sessions.count). Исходный файл сохранён: \(backup.lastPathComponent)."
+        } catch { storageError = "Не удалось восстановить историю: " + error.localizedDescription }
     }
 }

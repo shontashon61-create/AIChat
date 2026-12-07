@@ -31,7 +31,7 @@ enum Mellstroy {
     ]
     static let emptyTitles = ["Легенда на связи", "Что решаем, чемпион?", "Кидай задание — разнесём", "Меллстрой режим: ON", "Стрим пошёл, домашка горит"]
     static let emptySubtitles = ["Фото листочка, тест или домашка — только по делу и кратко.", "Нечитаемо на фото? Честно скажу: непонятно именно это задание.", "Три режима: кратко, с решением, подробно. Выбирай и кидай задание."]
-    static let jokes = ["Стрим начался, домашка закончилась.", "Это не списывание, это скоростное обучение.", "Один листочек — один точный ответ.", "Без воды, только факты и буква ответа.", "Мелл одобряет: кратко и по делу."]
+    static let jokes = ["Фото → решение → тетрадь.", "Разбираем по одному заданию.", "Кратко. С решением. Подробно."]
     static func randomEmpty() -> (String, String) {
         let i = Int.random(in: 0..<emptyTitles.count)
         return (emptyTitles[i], emptySubtitles[i % emptySubtitles.count])
@@ -41,42 +41,39 @@ enum Mellstroy {
 struct MellAvatarView: View {
     var size: CGFloat = 64
     var body: some View {
-        ZStack {
-            Circle().fill(LinearGradient(colors: [Mellstroy.accent, Mellstroy.accent2], startPoint: .topLeading, endPoint: .bottomTrailing))
-            VStack(spacing: 0) {
-                Image(systemName: "crown.fill").font(.system(size: size * 0.28)).foregroundStyle(.yellow)
-                Text("MELL").font(.system(size: size * 0.22, weight: .black, design: .rounded)).foregroundStyle(.white)
-            }
-        }
+        Image("MellPortrait").resizable().scaledToFill()
         .frame(width: size, height: size)
+        .clipShape(Circle())
         .overlay(Circle().stroke(Color.white.opacity(0.7), lineWidth: 2))
         .shadow(color: Mellstroy.accent2.opacity(0.45), radius: 6)
+        .accessibilityLabel("Меллстрой — оформление чата")
     }
 }
 
 struct MellWallpaperView: View {
     let style: String
+    @Environment(\.colorScheme) private var colorScheme
     var body: some View {
         ZStack {
             if style != "Выкл" {
-                LinearGradient(colors: style == "Тёмный стрим" ? [Mellstroy.dark, Color(red: 0.25, green: 0.08, blue: 0.02)] : [Color(red: 1.0, green: 0.96, blue: 0.88), Color(red: 1.0, green: 0.88, blue: 0.82)], startPoint: .top, endPoint: .bottom)
+                Color(.systemBackground)
+                Mellstroy.accent.opacity(colorScheme == .dark ? 0.05 : 0.035)
                 if style == "Мемы" || style == "Тёмный стрим" {
-                    VStack(spacing: 34) {
-                        ForEach(0..<8, id: \.self) { _ in
-                            HStack(spacing: 38) {
-                                Image(systemName: "flame.fill")
-                                Image(systemName: "crown.fill")
-                                Image(systemName: "bolt.fill")
-                                Image(systemName: "banknote.fill")
-                                Image(systemName: "theatermasks.fill")
+                    VStack(spacing: 56) {
+                        ForEach(0..<6, id: \.self) { row in
+                            HStack(spacing: 48) {
+                                ForEach(["MellPortrait", "MellReaction", "MellSmile"], id: \.self) { name in
+                                    Image(name).resizable().scaledToFill().frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 16)).rotationEffect(.degrees(row % 2 == 0 ? -12 : 12))
+                                }
                             }
-                            .font(.title3)
-                            .foregroundStyle((style == "Тёмный стрим" ? Color.white : Mellstroy.accent2).opacity(0.10))
+                            .opacity(colorScheme == .dark ? 0.12 : 0.08)
                         }
                     }
                 }
             }
         }
         .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

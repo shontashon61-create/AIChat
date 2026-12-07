@@ -35,7 +35,7 @@ enum FinalTools {
         return "Сожми запись ответа так, чтобы влезала на одну страницу тетради: короче строки, компактный столбик, без длинных фраз. Все числа, формулы, схемы тегами и итоговый ответ сохрани без изменений. Верни только сжатую запись:\n" + text
     }
     static func key(_ text: String) -> String {
-        text.lowercased().split(whereSeparator: { $0.isWhitespace || $0.isPunctuation }).joined(separator: " ")
+        text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
     static func archiveLoad() -> [ArchiveItem] {
         guard let d = UserDefaults.standard.data(forKey: "hw_archive"), let v = try? JSONDecoder().decode([ArchiveItem].self, from: d) else { return [] }
@@ -43,6 +43,8 @@ enum FinalTools {
     }
     static func archiveSave(subject: String, text: String, answer: String) {
         var all = archiveLoad()
+        guard !text.isEmpty, !answer.isEmpty else { return }
+        if all.last?.text == text && all.last?.answer == answer { return }
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
         all.append(ArchiveItem(date: f.string(from: Date()), subject: subject, text: text, answer: answer))
         if let d = try? JSONEncoder().encode(all) { UserDefaults.standard.set(d, forKey: "hw_archive") }

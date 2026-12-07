@@ -6,9 +6,9 @@ import UniformTypeIdentifiers
 func downscaleImageData(_ data: Data, maxDimension: CGFloat = 2048) -> Data? {
     guard let img = UIImage(data: data) else { return nil }
     let scale = min(1, maxDimension / max(img.size.width, img.size.height))
-    if scale >= 1 && data.count < 900_000 { return data }
     let newSize = CGSize(width: img.size.width * scale, height: img.size.height * scale)
-    let renderer = UIGraphicsImageRenderer(size: newSize)
+    let format = UIGraphicsImageRendererFormat(); format.scale = 1
+    let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
     let resized = renderer.image { _ in img.draw(in: CGRect(origin: .zero, size: newSize)) }
     return resized.jpegData(compressionQuality: 0.8)
 }
@@ -26,8 +26,16 @@ struct PhotoPicker: UIViewControllerRepresentable {
         var parent: PhotoPicker; init(parent: PhotoPicker) { self.parent = parent }
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             parent.dismiss()
-            for r in results where r.itemProvider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                r.itemProvider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in if let d = data { let out = downscaleImageData(d) ?? d; DispatchQueue.main.async { self.parent.onPick(out, "image", "image/jpeg") } } }
+            // Providers finish in arbitrary order; deliver photos in selection order.
+            Task {
+                for r in results where r.itemProvider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    let data: Data? = await withCheckedContinuation { continuation in
+                        r.itemProvider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in continuation.resume(returning: data) }
+                    }
+                    if let data, let out = downscaleImageData(data) {
+                        await MainActor.run { self.parent.onPick(out, "image", "image/jpeg") }
+                    }
+                }
             }
         }
     }
