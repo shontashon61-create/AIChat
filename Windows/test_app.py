@@ -91,6 +91,32 @@ class Checks(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['text'], 'Русский')
         self.assertEqual(list(path.parent.glob('*.tmp')), [])
 
+    def test_real_http_transport(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        captured = []
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                captured.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+                self.end_headers()
+                self.wfile.write('data: {"choices":[{"delta":{"reasoning_content":"проверка"}}]}\n\ndata: {"choices":[{"delta":{"content":"Ответ: 4"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'.encode())
+            def log_message(self, *args): pass
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            events = []
+            stream(dict(DEFAULTS, baseURL=f'http://127.0.0.1:{server.server_port}/v1', selectedModel='fixture'), [{'role': 'user', 'content': '2+2'}], threading.Event(), lambda *e: events.append(e))
+            self.assertIn(('content', 'Ответ: 4'), events)
+            self.assertIn(('thinking', 'проверка'), events)
+            self.assertEqual(events[-1][0], 'done')
+            self.assertEqual(captured[0]['messages'][-1]['content'], '2+2')
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join()
+
     def test_ui_ownership_edit_cancel_and_render(self):
         window = App()
         window.show()
