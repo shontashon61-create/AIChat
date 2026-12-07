@@ -78,11 +78,41 @@ struct AIModel: Identifiable, Codable, Equatable, Hashable {
     var name: String { id }
 }
 
+struct ProviderProfile: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name: String
+    var baseURL: String
+    var apiKey: String = ""
+    var selectedModel: String = ""
+    var checkerModel: String = ""
+    var models: [AIModel] = []
+}
+
+private struct ProviderConfiguration: Codable {
+    var profiles: [ProviderProfile]
+    var activeID: UUID
+}
+
 class SettingsStore: ObservableObject {
-    @AppStorage("baseURL") var baseURL: String = "https://positionapi.top/v1"
-    @AppStorage("apiKey") var apiKey: String = ""
+    @Published private(set) var providers: [ProviderProfile] = []
+    @Published private(set) var activeProviderID = UUID()
+    @Published var providerError: String?
+    private let providerDefaults: UserDefaults
+    var modelsRequestID = UUID()
+    var activeProvider: ProviderProfile { providers.first(where: { $0.id == activeProviderID }) ?? ProviderProfile(name: "PositionAPI", baseURL: "https://positionapi.top/v1") }
+    var baseURL: String {
+        get { activeProvider.baseURL }
+        set { changeProvider { $0.baseURL = newValue; $0.models = [] }; resetConnection() }
+    }
+    var apiKey: String {
+        get { activeProvider.apiKey }
+        set { changeProvider { $0.apiKey = newValue; $0.models = [] }; resetConnection() }
+    }
     @AppStorage("systemPrompt") var systemPrompt: String = "Ты — полезный ИИ-ассистент. Отвечай на русском, кратко и по делу."
-    @AppStorage("selectedModel") var selectedModel: String = ""
+    var selectedModel: String {
+        get { activeProvider.selectedModel }
+        set { changeProvider { $0.selectedModel = newValue } }
+    }
     @AppStorage("temperature") var temperature: Double = 0.7
     @AppStorage("schoolMode") var schoolMode: Bool = true
     @AppStorage("schoolSubject") var schoolSubject: String = "Универсально"
@@ -91,7 +121,10 @@ class SettingsStore: ObservableObject {
     @AppStorage("mellWallpaper") var mellWallpaper: String = "Градиент"
     @AppStorage("examMode") var examMode: Bool = false
     @AppStorage("verifyAnswers") var verifyAnswers: Bool = false
-    @AppStorage("checkerModel") var checkerModel: String = ""
+    var checkerModel: String {
+        get { activeProvider.checkerModel }
+        set { changeProvider { $0.checkerModel = newValue } }
+    }
     @AppStorage("textbooks") var textbooks: String = ""
     @AppStorage("meshMinutes") var meshMinutes: Double = 10
     @AppStorage("voiceMode") var voiceMode: Bool = false
@@ -101,7 +134,26 @@ class SettingsStore: ObservableObject {
     @AppStorage("noWaterMode") var noWaterMode: Bool = false
     @AppStorage("notebookLargeFont") var notebookLargeFont: Bool = true
     @AppStorage("onlyUnsolvedCDZ") var onlyUnsolvedCDZ: Bool = true
-    init() {
+    init(providerDefaults: UserDefaults = .standard) {
+        self.providerDefaults = providerDefaults
+        if let data = providerDefaults.data(forKey: "providerConfiguration"),
+           let configuration = try? JSONDecoder().decode(ProviderConfiguration.self, from: data),
+           !configuration.profiles.isEmpty {
+            providers = configuration.profiles
+            activeProviderID = providers.contains(where: { $0.id == configuration.activeID }) ? configuration.activeID : providers[0].id
+        } else {
+            if let data = providerDefaults.data(forKey: "providerConfiguration") {
+                providerDefaults.set(data, forKey: "providerConfiguration.recovery")
+                providerError = "Список провайдеров повреждён. Исходные данные сохранены для восстановления."
+            }
+            let url = providerDefaults.string(forKey: "baseURL") ?? "https://positionapi.top/v1"
+            let profile = ProviderProfile(name: url.contains("positionapi.top") ? "PositionAPI" : "Мой провайдер", baseURL: url,
+                                          apiKey: providerDefaults.string(forKey: "apiKey") ?? "",
+                                          selectedModel: providerDefaults.string(forKey: "selectedModel") ?? "",
+                                          checkerModel: providerDefaults.string(forKey: "checkerModel") ?? "")
+            providers = [profile]; activeProviderID = profile.id
+            persistProviders()
+        }
         switch schoolFormat {
         case "Краткие ответы", "Ответы с решением", "Подробные ответы": break
         case "Пошаговое решение", "Как ученик, для тетради": schoolFormat = "Ответы с решением"
@@ -109,10 +161,50 @@ class SettingsStore: ObservableObject {
         default: schoolFormat = "Краткие ответы"
         }
     }
-    @Published var availableModels: [AIModel] = []
+    var availableModels: [AIModel] {
+        get { activeProvider.models }
+        set { changeProvider { $0.models = newValue } }
+    }
     @Published var modelsError: String?
     @Published var isLoadingModels = false
     @Published var connectionOK: Bool?
+    private func persistProviders() {
+        do { providerDefaults.set(try JSONEncoder().encode(ProviderConfiguration(profiles: providers, activeID: activeProviderID)), forKey: "providerConfiguration") }
+        catch { providerError = "Не удалось сохранить провайдеров: " + error.localizedDescription }
+    }
+    private func changeProvider(_ change: (inout ProviderProfile) -> Void) {
+        guard let index = providers.firstIndex(where: { $0.id == activeProviderID }) else { return }
+        change(&providers[index]); persistProviders()
+    }
+    private func resetConnection() {
+        modelsRequestID = UUID(); isLoadingModels = false; modelsError = nil; connectionOK = nil
+    }
+    func selectProvider(_ id: UUID) {
+        guard id != activeProviderID, providers.contains(where: { $0.id == id }) else { return }
+        activeProviderID = id; resetConnection(); persistProviders()
+    }
+    func saveProvider(_ profile: ProviderProfile) throws {
+        var value = profile
+        value.name = value.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        value.baseURL = value.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        value.apiKey = value.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.name.isEmpty, let url = URL(string: value.baseURL), url.host != nil,
+              url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host ?? "")) else {
+            throw NSError(domain: "Provider", code: 1, userInfo: [NSLocalizedDescriptionKey: "Введи название и полный HTTPS-адрес API, например https://example.com/v1."])
+        }
+        if let index = providers.firstIndex(where: { $0.id == value.id }) {
+            let old = providers[index]
+            value.models = old.baseURL == value.baseURL && old.apiKey == value.apiKey ? old.models : []
+            providers[index] = value
+        } else { value.models = []; providers.append(value) }
+        activeProviderID = value.id; resetConnection(); persistProviders()
+    }
+    func deleteProvider(_ id: UUID) {
+        guard providers.count > 1, providers.contains(where: { $0.id == id }) else { return }
+        providers.removeAll { $0.id == id }
+        if activeProviderID == id { activeProviderID = providers[0].id; resetConnection() }
+        persistProviders()
+    }
     var cleanBaseURL: String {
         var u = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while u.hasSuffix("/") { u.removeLast() }

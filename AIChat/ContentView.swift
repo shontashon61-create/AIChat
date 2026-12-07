@@ -75,6 +75,11 @@ struct ModelPickerMenu: View {
     }
     var body: some View {
         Menu {
+            Section("Провайдер") {
+                ForEach(settings.providers) { provider in
+                    Button { settings.selectProvider(provider.id) } label: { Label(provider.name, systemImage: settings.activeProviderID == provider.id ? "checkmark" : "network") }
+                }
+            }
             if settings.availableModels.isEmpty { Text(settings.isLoadingModels ? "Загрузка моделей..." : "Модели не загружены") }
             ForEach(groups, id: \.0) { g in
                 Section(g.0) {
@@ -86,7 +91,13 @@ struct ModelPickerMenu: View {
             Button("Обновить модели") { Task { await APIClient.fetchModels(settings: settings) } }
             if let e = settings.modelsError { Text(e) }
         } label: {
-            HStack(spacing: 4) { Text(shortName).lineLimit(1).truncationMode(.middle).font(.callout.bold()); Image(systemName: "chevron.down").font(.caption2) }
+            HStack(spacing: 4) {
+                VStack(spacing: 1) {
+                    Text(settings.activeProvider.name).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Text(shortName).lineLimit(1).truncationMode(.middle).font(.callout.bold())
+                }
+                Image(systemName: "chevron.down").font(.caption2)
+            }
         }
         .sheet(isPresented: $showSearch) { ModelSearchView() }
     }

@@ -90,7 +90,10 @@ class APIClient {
         guard !settings.isLoadingModels else { return }
         let endpoint = settings.cleanBaseURL
         let key = settings.apiKey
-        defer { settings.isLoadingModels = false }
+        let providerID = settings.activeProviderID
+        let requestID = UUID()
+        settings.modelsRequestID = requestID
+        defer { if settings.modelsRequestID == requestID { settings.isLoadingModels = false } }
         await MainActor.run { settings.isLoadingModels = true; settings.modelsError = nil; settings.connectionOK = nil }
         do {
             guard let url = URL(string: endpoint + "/models") else { throw URLError(.badURL) }
@@ -105,7 +108,7 @@ class APIClient {
             }
             let decoded = try JSONDecoder().decode(ModelsResponse.self, from: data)
             let models = Set(decoded.data.map(\.id).filter { !$0.isEmpty }).map { AIModel(id: $0) }.sorted { $0.id < $1.id }
-            guard endpoint == settings.cleanBaseURL, key == settings.apiKey else { return }
+            guard providerID == settings.activeProviderID, requestID == settings.modelsRequestID, endpoint == settings.cleanBaseURL, key == settings.apiKey else { return }
             await MainActor.run {
                 settings.availableModels = models
                 settings.connectionOK = true
@@ -114,7 +117,7 @@ class APIClient {
                 settings.isLoadingModels = false
             }
         } catch {
-            guard endpoint == settings.cleanBaseURL, key == settings.apiKey else { return }
+            guard providerID == settings.activeProviderID, requestID == settings.modelsRequestID, endpoint == settings.cleanBaseURL, key == settings.apiKey else { return }
             await MainActor.run { settings.modelsError = error.localizedDescription; settings.connectionOK = false; settings.isLoadingModels = false }
         }
     }

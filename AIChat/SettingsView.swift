@@ -12,9 +12,34 @@ struct SettingsView: View {
     @State private var sharingBackup = false
     @State private var importingBackup = false
     @State private var dataMessage: String?
+    @State private var editingProvider: ProviderProfile?
+    @State private var deletingProvider: ProviderProfile?
     var body: some View {
         NavigationStack {
             Form {
+                Section("Провайдеры") {
+                    Picker("Активный провайдер", selection: Binding(get: { settings.activeProviderID }, set: { settings.selectProvider($0); testResult = nil })) {
+                        ForEach(settings.providers) { Text($0.name).tag($0.id) }
+                    }
+                    ForEach(settings.providers) { provider in
+                        HStack {
+                            Button { settings.selectProvider(provider.id); testResult = nil } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack { Text(provider.name); if provider.id == settings.activeProviderID { Image(systemName: "checkmark.circle.fill") } }
+                                    Text(provider.baseURL).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }.buttonStyle(.borderless)
+                            Spacer()
+                            Button { editingProvider = provider } label: { Image(systemName: "pencil") }.buttonStyle(.borderless).accessibilityLabel("Изменить \(provider.name)")
+                            if settings.providers.count > 1 {
+                                Button(role: .destructive) { deletingProvider = provider } label: { Image(systemName: "trash") }.buttonStyle(.borderless).accessibilityLabel("Удалить \(provider.name)")
+                            }
+                        }
+                    }
+                    Button { editingProvider = ProviderProfile(name: "", baseURL: "") } label: { Label("Добавить провайдера", systemImage: "plus.circle") }
+                    Text("Адрес, ключ, выбранная модель и список моделей сохраняются отдельно для каждого провайдера. Поддерживается OpenAI-совместимый API.").font(.caption).foregroundStyle(.secondary)
+                    if let error = settings.providerError { Text(error).font(.caption).foregroundStyle(.red) }
+                }
                 Section("Подключение") {
                     TextField("API Base URL", text: $settings.baseURL).autocorrectionDisabled().textInputAutocapitalization(.never).keyboardType(.URL)
                     HStack { if showKey { TextField("API Key", text: $settings.apiKey) } else { SecureField("API Key", text: $settings.apiKey) }; Button { showKey.toggle() } label: { Image(systemName: showKey ? "eye.slash" : "eye") } }
@@ -64,6 +89,12 @@ struct SettingsView: View {
                 Text("При временных сетевых ошибках, HTTP 429 и 5xx — до 15 попыток. После получения части ответа автоматического повтора нет. Ошибки 401, 402 и 404 требуют изменения настроек или проверки баланса.").font(.caption).foregroundStyle(.secondary)
             }
             .navigationTitle("Настройки")
+            .sheet(item: $editingProvider) { provider in ProviderEditor(profile: provider) }
+            .alert("Удалить провайдера?", isPresented: Binding(get: { deletingProvider != nil }, set: { if !$0 { deletingProvider = nil } })) {
+                Button("Удалить", role: .destructive) { if let provider = deletingProvider { settings.deleteProvider(provider.id); testResult = nil }; deletingProvider = nil }
+                Button("Отмена", role: .cancel) { deletingProvider = nil }
+            } message: { Text("Профиль «\(deletingProvider?.name ?? "")» будет удалён с этого устройства. История чатов останется.") }
+            .onChange(of: settings.activeProviderID) { _ in testResult = nil; showKey = false }
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Готово") { dismiss() } } }
             .alert("Удалить все чаты?", isPresented: $showDeleteAllConfirm) { Button("Удалить всё", role: .destructive) { store.deleteAll() }; Button("Отмена", role: .cancel) {} } message: { Text("Это действие нельзя отменить.") }
             .sheet(isPresented: $sharingBackup) { if let backupURL { ShareSheet(items: [backupURL]) } }
@@ -77,6 +108,48 @@ struct SettingsView: View {
                 } catch { dataMessage = "Копия не загружена: " + error.localizedDescription }
             }
             .alert("Резервная копия", isPresented: Binding(get: { dataMessage != nil }, set: { if !$0 { dataMessage = nil } })) { Button("Понятно") { dataMessage = nil } } message: { Text(dataMessage ?? "") }
+        }
+    }
+}
+
+struct ProviderEditor: View {
+    @EnvironmentObject private var settings: SettingsStore
+    @Environment(\.dismiss) private var dismiss
+    // The form is an intentional draft: Cancel never changes the saved profile.
+    @State private var profile: ProviderProfile
+    @State private var error: String?
+    @State private var showKey = false
+    init(profile: ProviderProfile) { _profile = State(initialValue: profile) }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Профиль") {
+                    TextField("Название, например Мой API", text: $profile.name)
+                    TextField("https://example.com/v1", text: $profile.baseURL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    HStack {
+                        Group {
+                            if showKey { TextField("API-ключ", text: $profile.apiKey) }
+                            else { SecureField("API-ключ", text: $profile.apiKey) }
+                        }.textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button { showKey.toggle() } label: { Image(systemName: showKey ? "eye.slash" : "eye") }.accessibilityLabel(showKey ? "Скрыть ключ" : "Показать ключ")
+                    }
+                    TextField("ID модели — необязательно", text: $profile.selectedModel).textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                Section {
+                    Text("После сохранения профиль станет активным. Нажми «Проверить подключение и обновить модели», чтобы загрузить его модели.").font(.caption).foregroundStyle(.secondary)
+                    if let error { Text(error).foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("Провайдер")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Сохранить") {
+                        do { try settings.saveProvider(profile); dismiss() }
+                        catch { self.error = error.localizedDescription }
+                    }.disabled(profile.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || profile.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
         }
     }
 }

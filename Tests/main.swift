@@ -50,7 +50,10 @@ for payload in ["not-json", "{\"error\":{\"message\":\"bad key\",\"code\":401}}"
 }
 if case .done = try StreamEvent.parse("[DONE]") { print("PASS: Completion marker") } else { fatalError("Done") }
 
-let settings = SettingsStore()
+let preferencesName = "AIChat.tests.\(UUID().uuidString)"
+let preferences = UserDefaults(suiteName: preferencesName)!
+defer { preferences.removePersistentDomain(forName: preferencesName) }
+let settings = SettingsStore(providerDefaults: preferences)
 settings.schoolMode = true; settings.schoolSubject = "Математика"; settings.schoolFormat = "Краткие ответы"; settings.examMode = true; settings.noWaterMode = true
 let prompt = SchoolSkills.systemPrompt(settings: settings)
 check(!prompt.contains("Показывай ход решения, не только ответ"), "Short mode not overridden by subject")
@@ -101,6 +104,37 @@ check(importStore.sessions == beforeInvalidImport, "Invalid backup leaves histor
 let stringModels = try JSONDecoder().decode(ModelsResponse.self, from: Data("{\"data\":[\"model-a\",\"model-b\"]}".utf8))
 check(stringModels.data.count == 2, "String model lists supported")
 do { _ = try JSONDecoder().decode(ModelsResponse.self, from: Data("{\"unexpected\":[]}".utf8)); fatalError("Malformed model list accepted") } catch {}
+
+let providerSuiteName = "AIChat.providers.\(UUID().uuidString)"
+let providerPrefs = UserDefaults(suiteName: providerSuiteName)!
+defer { providerPrefs.removePersistentDomain(forName: providerSuiteName) }
+providerPrefs.set("https://legacy.example/v1", forKey: "baseURL")
+providerPrefs.set("legacy-key", forKey: "apiKey")
+providerPrefs.set("legacy-model", forKey: "selectedModel")
+let providerStore = SettingsStore(providerDefaults: providerPrefs)
+let legacyProviderID = providerStore.activeProviderID
+check(providerStore.providers.count == 1 && providerStore.apiKey == "legacy-key" && providerStore.selectedModel == "legacy-model", "Legacy connection migrates intact")
+providerStore.availableModels = [AIModel(id: "legacy-model")]
+let addedProvider = ProviderProfile(name: "Second API", baseURL: "https://second.example/v1", apiKey: "second-key", selectedModel: "second-model")
+try providerStore.saveProvider(addedProvider)
+check(providerStore.availableModels.isEmpty && providerStore.apiKey == "second-key", "New provider has isolated credentials and models")
+providerStore.availableModels = [AIModel(id: "second-model")]
+providerStore.checkerModel = "checker-second"
+let restoredProviders = SettingsStore(providerDefaults: providerPrefs)
+check(restoredProviders.providers.count == 2 && restoredProviders.activeProviderID == addedProvider.id && restoredProviders.checkerModel == "checker-second", "Providers and active selection survive relaunch")
+restoredProviders.selectProvider(legacyProviderID)
+check(restoredProviders.selectedModel == "legacy-model" && restoredProviders.apiKey == "legacy-key" && restoredProviders.availableModels.count == 1 && restoredProviders.checkerModel.isEmpty, "Switch restores provider-specific settings")
+restoredProviders.apiKey = "edited-key"
+check(restoredProviders.availableModels.isEmpty, "Credential edit invalidates cached models")
+check(SettingsStore(providerDefaults: providerPrefs).apiKey == "edited-key", "Inline credential edits persist")
+let beforeInvalidProvider = restoredProviders.providers
+do { try restoredProviders.saveProvider(ProviderProfile(name: "Invalid", baseURL: "not a URL")); fatalError("Invalid provider accepted") } catch {}
+check(restoredProviders.providers == beforeInvalidProvider, "Invalid provider leaves profiles intact")
+restoredProviders.deleteProvider(legacyProviderID)
+check(restoredProviders.activeProviderID == addedProvider.id && restoredProviders.apiKey == "second-key", "Deleting active provider selects remaining profile")
+restoredProviders.deleteProvider(addedProvider.id)
+check(restoredProviders.providers.count == 1, "Last provider remains available")
+check(SettingsStore(providerDefaults: providerPrefs).providers.count == 1, "Provider deletion persists")
 if case .delta(let content, _, let reason) = try StreamEvent.parse("{\"choices\":[{\"delta\":{\"content\":\"last\"},\"finish_reason\":\"length\"}]}") {
     check(content == "last" && reason == "length", "Final content preserves finish reason")
     do { try APIClient.validateFinish(reason); fatalError("Truncation ignored") }
