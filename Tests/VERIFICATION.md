@@ -8,6 +8,8 @@ Python/Qt (`python -m unittest discover -s Windows -p test_app.py -v`): nine che
 
 Windows source smoke check: native Qt window and embedded Chromium loaded a local page successfully. The check writes machine-readable results and a screenshot to an isolated data directory. No real API key or МЭШ session is used in tests.
 
+Packaged Windows executable: `Windows/dist/AIChat.exe` (236,880,888 bytes) exited with code 0 under `--smoke-test`; its result contained `webengine: true`. This confirms the bundled Qt/Chromium runtime launches without a Python installation being invoked.
+
 ## Manual visual inspection
 
 Windows screenshot inspected at 1180×820. Russian fonts, conversation layout, double underline, diagram arrows and composer controls were visible. An offscreen-platform font failure was isolated to the test platform; the Windows-native rendering check uses the native platform plugin.
