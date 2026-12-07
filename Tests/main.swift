@@ -76,6 +76,28 @@ check(FractionCalc.add(1, 0, 1, 3).contains("нулю"), "Zero denominator rejec
 check(FractionCalc.percent(of: 12.5, p: 2.5).contains("0,3125"), "Decimal percent preserved")
 check(!FractionCalc.percent(of: .infinity, p: 2).isEmpty, "Nonfinite input rejected safely")
 print("ALL REGRESSION CHECKS PASSED")
+let draftStore = ChatStore(fileURL: directory.appendingPathComponent("drafts.json"))
+let draftChat = draftStore.newChat()
+draftStore.setDraft(sessionID: draftChat.id, text: "Реши номер 5", attachments: [attachment])
+draftStore.saveNow()
+let draftReload = ChatStore(fileURL: directory.appendingPathComponent("drafts.json"))
+check(draftReload.current?.draft == "Реши номер 5" && draftReload.current?.draftAttachments.count == 1, "Photo drafts survive relaunch")
+check(draftStore.newChat().id != draftChat.id, "New chat does not reuse an unsent draft")
+var conversation = draftStore.sessions.first(where: { $0.id == draftChat.id })!
+let oldAnswer = ChatMessage(role: "assistant", content: "Старый ответ")
+conversation.messages = [photo, oldAnswer, ChatMessage(role: "user", content: "Другой вопрос"), ChatMessage(role: "assistant", content: "Другой ответ")]
+draftStore.update(conversation)
+check(draftStore.prepareRetry(sessionID: conversation.id, messageID: oldAnswer.id), "Retry selected answer succeeds")
+check(draftStore.sessions.first(where: { $0.id == conversation.id })?.messages == [photo], "Retry uses selected question and photos")
+let backup = try draftStore.exportBackup()
+defer { try? FileManager.default.removeItem(at: backup) }
+let importStore = ChatStore(fileURL: directory.appendingPathComponent("import.json"))
+let imported = try importStore.importBackup(Data(contentsOf: backup))
+let duplicates = try importStore.importBackup(Data(contentsOf: backup))
+check(imported == 2 && duplicates == 0, "Backup import adds chats without duplicates")
+let beforeInvalidImport = importStore.sessions
+do { _ = try importStore.importBackup(Data("broken".utf8)); fatalError("Invalid backup accepted") } catch {}
+check(importStore.sessions == beforeInvalidImport, "Invalid backup leaves history intact")
 if case .delta(let content, _, let reason) = try StreamEvent.parse("{\"choices\":[{\"delta\":{\"content\":\"last\"},\"finish_reason\":\"length\"}]}") {
     check(content == "last" && reason == "length", "Final content preserves finish reason")
     do { try APIClient.validateFinish(reason); fatalError("Truncation ignored") }

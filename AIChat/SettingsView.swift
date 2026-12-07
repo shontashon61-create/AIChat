@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject var settings: SettingsStore
@@ -7,16 +8,26 @@ struct SettingsView: View {
     @State private var showKey = false
     @State private var testResult: String?
     @State private var showDeleteAllConfirm = false
+    @State private var backupURL: URL?
+    @State private var sharingBackup = false
+    @State private var importingBackup = false
+    @State private var dataMessage: String?
     var body: some View {
         NavigationStack {
             Form {
                 Section("Подключение") {
                     TextField("API Base URL", text: $settings.baseURL).autocorrectionDisabled().textInputAutocapitalization(.never).keyboardType(.URL)
                     HStack { if showKey { TextField("API Key", text: $settings.apiKey) } else { SecureField("API Key", text: $settings.apiKey) }; Button { showKey.toggle() } label: { Image(systemName: showKey ? "eye.slash" : "eye") } }
-                    Button { Task { await APIClient.fetchModels(settings: settings); testResult = settings.connectionOK == true ? "Подключение OK, моделей: \(settings.availableModels.count)" : (settings.modelsError ?? "Ошибка") } } label: { HStack { if settings.isLoadingModels { ProgressView() }; Text("Проверить подключение и обновить модели") } }
+                    Button { Task { await APIClient.fetchModels(settings: settings); testResult = settings.connectionOK == true ? "Подключение OK, моделей: \(settings.availableModels.count)" : (settings.modelsError ?? "Ошибка") } } label: { HStack { if settings.isLoadingModels { ProgressView() }; Text("Проверить подключение и обновить модели") } }.disabled(settings.isLoadingModels)
                     if let r = testResult { Text(r).font(.caption).foregroundStyle(settings.connectionOK == true ? .green : .red) }
                     if let e = settings.modelsError { Text(e).foregroundStyle(.red).font(.caption) }
                     Picker("Модель", selection: $settings.selectedModel) { Text("Не выбрана").tag(""); ForEach(settings.availableModels) { Text($0.id).tag($0.id) } }
+                    TextField("Или точный ID модели", text: $settings.selectedModel).textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                Section("Мои учебники") {
+                    TextField("Предмет, автор, класс, издание", text: $settings.textbooks, axis: .vertical).lineLimit(2...5)
+                    Text("Для задания со страницы прикрепи её фото: название учебника не даёт модели доступ к странице.").font(.caption).foregroundStyle(.secondary)
+                    TextField("Пример моего стиля письма", text: $settings.myStyle, axis: .vertical).lineLimit(2...5)
                 }
                 Section("Школьный режим") {
                     Toggle("Включён (6 класс)", isOn: $settings.schoolMode)
@@ -37,12 +48,31 @@ struct SettingsView: View {
                 }
                 Section("Системный промт") { TextEditor(text: $settings.systemPrompt).frame(minHeight: 120) }
                 Section("Генерация") { HStack { Text("Температура"); Slider(value: $settings.temperature, in: 0...2, step: 0.1); Text(String(format: "%.1f", settings.temperature)) } }
-                Section("Данные") { Button(role: .destructive) { showDeleteAllConfirm = true } label: { Text("Удалить все чаты") } }
-                Text("Один OpenAI-совместимый API: /models и /chat/completions со стримингом. Модели Claude, GPT, Qwen, Gemini и DeepSeek берутся из списка провайдера. При ошибке отправка повторяется до 15 раз.").font(.caption).foregroundStyle(.secondary)
+                Section("Данные") {
+                    Button("Сохранить резервную копию") {
+                        do { backupURL = try store.exportBackup(); sharingBackup = true }
+                        catch { dataMessage = error.localizedDescription }
+                    }
+                    Button("Восстановить из копии") { importingBackup = true }
+                    Text("Копия содержит историю, фото и черновики. При восстановлении добавляются только чаты с новыми ID; текущие чаты сохраняются.").font(.caption).foregroundStyle(.secondary)
+                    Button(role: .destructive) { showDeleteAllConfirm = true } label: { Text("Удалить все чаты") }
+                }
+                Text("При временных сетевых ошибках, HTTP 429 и 5xx — до 15 попыток. После получения части ответа автоматического повтора нет. Ошибки 401, 402 и 404 требуют изменения настроек или проверки баланса.").font(.caption).foregroundStyle(.secondary)
             }
             .navigationTitle("Настройки")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Готово") { dismiss() } } }
             .alert("Удалить все чаты?", isPresented: $showDeleteAllConfirm) { Button("Удалить всё", role: .destructive) { store.deleteAll() }; Button("Отмена", role: .cancel) {} } message: { Text("Это действие нельзя отменить.") }
+            .sheet(isPresented: $sharingBackup) { if let backupURL { ShareSheet(items: [backupURL]) } }
+            .fileImporter(isPresented: $importingBackup, allowedContentTypes: [.json]) { result in
+                do {
+                    let url = try result.get()
+                    let access = url.startAccessingSecurityScopedResource()
+                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    let count = try store.importBackup(Data(contentsOf: url))
+                    dataMessage = "Добавлено чатов: \(count)."
+                } catch { dataMessage = "Копия не загружена: " + error.localizedDescription }
+            }
+            .alert("Резервная копия", isPresented: Binding(get: { dataMessage != nil }, set: { if !$0 { dataMessage = nil } })) { Button("Понятно") { dataMessage = nil } } message: { Text(dataMessage ?? "") }
         }
     }
 }

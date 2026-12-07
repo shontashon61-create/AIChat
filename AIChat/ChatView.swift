@@ -26,6 +26,7 @@ struct ChatView: View {
     @State private var emptyMeme = Mellstroy.randomEmpty()
     @State private var emptyJoke = Mellstroy.jokes.randomElement() ?? ""
     @StateObject private var speaker = VoiceSpeaker()
+    @State private var showSettings = false
     var body: some View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
@@ -34,8 +35,9 @@ struct ChatView: View {
                     if settings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         HStack {
                             Image(systemName: "key.fill")
-                            Text("Добавьте API-ключ в настройках, иначе запросы не уйдут.").font(.caption)
+                            Text("Подключи модель, чтобы получить ответ.").font(.caption)
                             Spacer()
+                            Button("Настроить") { showSettings = true }.font(.caption.bold())
                         }
                         .padding(.horizontal)
                         .padding(.vertical, 8)
@@ -58,7 +60,7 @@ struct ChatView: View {
                                 }
                                 .padding(.vertical, 32)
                             }
-                            ForEach(session.messages) { msg in MessageRow(message: msg, onRegenerate: regenerate, onDelete: { deleteMessage(msg) }, onEdit: { editMessage(msg) }, onPreview: { previewAttachment = $0 }, onSpeak: { speaker.speak($0) }) }
+                            ForEach(session.messages) { msg in MessageRow(message: msg, onRegenerate: { regenerate(msg) }, onDelete: { deleteMessage(msg) }, onEdit: { editMessage(msg) }, onPreview: { previewAttachment = $0 }, onSpeak: { speaker.speak($0) }) }
                             if isSending {
                                 HStack {
                                     ProgressView()
@@ -88,13 +90,19 @@ struct ChatView: View {
             }
         }
         .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Готово") { inputFocused = false } } }
+        .sheet(isPresented: $showSettings) { SettingsView() }
         .confirmationDialog("Вложение", isPresented: $showAttachMenu) { Button("Фото из галереи") { showPicker = true }; Button("Снять фото") { showCamera = true }; Button("Отмена", role: .cancel) {} }
         .sheet(isPresented: $showPicker) { PhotoPicker(onPick: addAttachment) }
         .sheet(isPresented: $showCamera) { CameraPicker(onPick: addAttachment) }
         .sheet(item: $previewAttachment) { a in AttachmentPreviewView(attachment: a) }
         .alert("Ошибка", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) { Button("OK") {} } message: { Text(errorText ?? "") }
-        .onDisappear { stopGeneration() }
-        .onAppear { if let draft = store.drafts.removeValue(forKey: sessionID) { input = draft } }
+        .onDisappear { persistDraft(); stopGeneration() }
+        .onAppear {
+            input = store.drafts.removeValue(forKey: sessionID) ?? session.draft
+            attachments = session.draftAttachments
+        }
+        .onChange(of: input) { _ in persistDraft() }
+        .onChange(of: attachments) { _ in persistDraft() }
         .onChange(of: store.drafts[sessionID]) { draft in if let draft { input = draft; store.drafts.removeValue(forKey: sessionID) } }
     }
     var statusText: String {
@@ -104,7 +112,8 @@ struct ChatView: View {
         }
         return "ИИ печатает..."
     }
-    func scrollToLast(_ proxy: ScrollViewProxy) { if let last = session.messages.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } } }
+    func scrollToLast(_ proxy: ScrollViewProxy) { proxy.scrollTo("bottom", anchor: .bottom) }
+    func persistDraft() { store.setDraft(sessionID: sessionID, text: input, attachments: attachments) }
     var schoolBar: some View {
         HStack(spacing: 8) {
             Menu { ForEach(SchoolSkills.subjects, id: \.self) { s in Button { settings.schoolSubject = s } label: { Label(s, systemImage: settings.schoolSubject == s ? "checkmark" : "book") } } } label: { Label(settings.schoolSubject, systemImage: "graduationcap").font(.caption.bold()) }
@@ -121,9 +130,9 @@ struct ChatView: View {
     }
     var inputBar: some View {
         HStack(alignment: .bottom, spacing: 6) {
-            Button { showAttachMenu = true } label: { Image(systemName: "plus.circle.fill").font(.title2) }
+            Button { showAttachMenu = true } label: { Image(systemName: "plus.circle.fill").font(.title2).frame(width: 44, height: 44) }.accessibilityLabel("Прикрепить фото")
             TextField("Сообщение...", text: $input, axis: .vertical).focused($inputFocused).lineLimit(1...5).padding(10).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
-            if isSending { Button { stopGeneration() } label: { Image(systemName: "stop.circle.fill").font(.title2).foregroundStyle(.red) } } else { Button { send() } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }.disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty) }
+            if isSending { Button { stopGeneration() } label: { Image(systemName: "stop.circle.fill").font(.title2).foregroundStyle(.red).frame(width: 44, height: 44) }.accessibilityLabel("Остановить ответ") } else { Button { send() } label: { Image(systemName: "arrow.up.circle.fill").font(.title2).frame(width: 44, height: 44) }.accessibilityLabel("Отправить сообщение").disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty) }
         }.padding(.horizontal).padding(.vertical, 10).overlay(alignment: .top) { Divider() }
     }
     func addAttachment(_ data: Data, _ kind: String, _ mime: String) {
@@ -139,6 +148,7 @@ struct ChatView: View {
         session.messages.append(ChatMessage(role: "user", content: content, attachments: attachments))
         if session.title == "Новый чат" || session.title.isEmpty { let t = text.isEmpty ? "Фото" : text; session.title = t.count > 36 ? String(t.prefix(36)) + "…" : t }
         store.update(session); input = ""; attachments = []; isAtBottom = true
+        persistDraft()
         startAssistantReply()
     }
     func isRetryable(_ error: Error) -> Bool {
@@ -222,6 +232,7 @@ struct ChatView: View {
                 if message.content.isEmpty { message.content = friendlyError(finalError) }
                 message.isError = true
                 message.errorCode = (finalError as? APIError)?.code ?? (finalError as NSError?)?.code ?? 0
+                message.errorMessage = friendlyError(finalError)
             }
             isSending = false; retryAttempt = 0; retryDelay = 0; generationID = nil
         }
@@ -231,16 +242,16 @@ struct ChatView: View {
             store.updateMessage(sessionID: sessionID, messageID: reply.id) {
                 if $0.content.isEmpty { $0.content = "Генерация остановлена." }
                 $0.isError = true; $0.errorCode = URLError.cancelled.rawValue
+                $0.errorMessage = "Генерация остановлена. Сохранена полученная часть ответа."
             }
         }
         generationID = nil; streamTask?.cancel(); streamTask = nil
         isSending = false; retryAttempt = 0; retryDelay = 0; speaker.stop(); store.saveNow()
     }
-    func regenerate() {
+    func regenerate(_ message: ChatMessage) {
         guard !isSending else { return }
-        while session.messages.last?.role == "assistant" { session.messages.removeLast() }
-        guard session.messages.last?.role == "user" else { return }
-        store.update(session); startAssistantReply()
+        guard store.prepareRetry(sessionID: sessionID, messageID: message.id) else { return }
+        startAssistantReply()
     }
     func deleteMessage(_ msg: ChatMessage) { stopGeneration(); session.messages.removeAll { $0.id == msg.id }; store.update(session) }
     func editMessage(_ msg: ChatMessage) {
@@ -296,6 +307,9 @@ struct MessageRow: View {
             Group { if message.role == "assistant" { MarkdownView(text: message.content.isEmpty ? "..." : message.content) } else { Text(message.content.isEmpty ? "..." : message.content) } }
             .padding(12).background(message.role == "user" ? Color.accentColor : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16)).foregroundStyle(message.role == "user" ? .white : .primary).frame(maxWidth: .infinity, alignment: message.role == "user" ? .trailing : .leading).textSelection(.enabled)
             .contextMenu { Button { UIPasteboard.general.string = message.content } label: { Label("Копировать", systemImage: "doc.on.doc") }; if message.role == "user" { Button(action: onEdit) { Label("Изменить", systemImage: "pencil") } }; Button(role: .destructive, action: onDelete) { Label("Удалить", systemImage: "trash") } }
+            if message.isError, let explanation = message.errorMessage, explanation != message.content {
+                Text(explanation).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+            }
             HStack(spacing: 10) {
                 Text(message.createdAt, style: .time).font(.caption2).foregroundStyle(.secondary)
                 if message.role == "assistant" && !message.content.isEmpty { Button { UIPasteboard.general.string = message.content; copied = true; DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false } } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }; Button { onSpeak(message.content) } label: { Image(systemName: "speaker.wave.2") }; Button(action: onRegenerate) { Image(systemName: "arrow.clockwise") }; if let m = message.model { Text(m).font(.caption2).foregroundStyle(.secondary).lineLimit(1) } }

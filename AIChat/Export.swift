@@ -12,7 +12,7 @@ enum Exporter {
     static func makePDF(title: String, text: String) -> URL? {
         let page = CGRect(x: 0, y: 0, width: 595, height: 842)
         let renderer = UIGraphicsPDFRenderer(bounds: page)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("answer.pdf")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("answer-\(UUID().uuidString).pdf")
         let body = title + "\n\n" + text
         do {
             try renderer.writePDF(to: url) { ctx in
@@ -45,7 +45,7 @@ enum Exporter {
         }
     }
     static func makeDocument(title: String, text: String) -> URL? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("today.txt")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("answer-\(UUID().uuidString).txt")
         do { try (title + "\n\n" + text).write(to: url, atomically: true, encoding: .utf8); return url } catch { return nil }
     }
 }

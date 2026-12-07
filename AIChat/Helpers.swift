@@ -17,7 +17,7 @@ struct PhotoPicker: UIViewControllerRepresentable {
     var onPick: (Data, String, String) -> Void
     @Environment(\.dismiss) var dismiss
     func makeUIViewController(context: Context) -> PHPickerViewController {
-        var cfg = PHPickerConfiguration(); cfg.filter = .images; cfg.selectionLimit = 5
+        var cfg = PHPickerConfiguration(); cfg.filter = .images; cfg.selectionLimit = 5; cfg.selection = .ordered
         let vc = PHPickerViewController(configuration: cfg); vc.delegate = context.coordinator; return vc
     }
     func updateUIViewController(_ vc: PHPickerViewController, context: Context) {}

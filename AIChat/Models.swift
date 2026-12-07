@@ -21,9 +21,10 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var createdAt = Date()
     var isError: Bool = false
     var errorCode: Int = 0
+    var errorMessage: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, role, content, thinking, attachments, model, createdAt, isError, errorCode
+        case id, role, content, thinking, attachments, model, createdAt, isError, errorCode, errorMessage
     }
 
     init(role: String, content: String, attachments: [Attachment] = [], model: String? = nil) {
@@ -44,6 +45,7 @@ struct ChatMessage: Identifiable, Codable, Equatable {
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         isError = try c.decodeIfPresent(Bool.self, forKey: .isError) ?? false
         errorCode = try c.decodeIfPresent(Int.self, forKey: .errorCode) ?? 0
+        errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
     }
 }
 
@@ -53,9 +55,11 @@ struct ChatSession: Identifiable, Codable, Equatable {
     var messages: [ChatMessage] = []
     var createdAt = Date()
     var isPinned: Bool = false
+    var draft: String = ""
+    var draftAttachments: [Attachment] = []
     var lastPreview: String { messages.last?.content.prefix(80).description ?? "" }
 
-    enum CodingKeys: String, CodingKey { case id, title, messages, createdAt, isPinned }
+    enum CodingKeys: String, CodingKey { case id, title, messages, createdAt, isPinned, draft, draftAttachments }
     init(title: String) { self.title = title }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -64,6 +68,8 @@ struct ChatSession: Identifiable, Codable, Equatable {
         messages = try c.decodeIfPresent([ChatMessage].self, forKey: .messages) ?? []
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        draft = try c.decodeIfPresent(String.self, forKey: .draft) ?? ""
+        draftAttachments = try c.decodeIfPresent([Attachment].self, forKey: .draftAttachments) ?? []
     }
 }
 
@@ -129,7 +135,7 @@ class ChatStore: ObservableObject {
     }
     var current: ChatSession? { sessions.first { $0.id == currentId } }
     func newChat() -> ChatSession {
-        if let first = sessions.first, first.messages.isEmpty { currentId = first.id; return first }
+        if let first = sessions.first, first.messages.isEmpty, first.draft.isEmpty, first.draftAttachments.isEmpty, drafts[first.id] == nil { currentId = first.id; return first }
         let s = ChatSession(title: "Новый чат")
         sessions.insert(s, at: 0)
         currentId = s.id
@@ -149,6 +155,7 @@ class ChatStore: ObservableObject {
         save()
     }
     func delete(_ id: UUID) {
+        drafts.removeValue(forKey: id)
         sessions.removeAll { $0.id == id }
         if currentId == id { currentId = sessions.first?.id }
         save()
@@ -166,10 +173,43 @@ class ChatStore: ObservableObject {
         save()
     }
     func deleteAll() {
+        drafts = [:]
         sessions = []
         currentId = nil
         save()
         _ = newChat()
+    }
+    func setDraft(sessionID: UUID, text: String, attachments: [Attachment]) {
+        guard let index = sessions.firstIndex(where: { $0.id == sessionID }),
+              sessions[index].draft != text || sessions[index].draftAttachments != attachments else { return }
+        sessions[index].draft = text
+        sessions[index].draftAttachments = attachments
+        save()
+    }
+    /// Retry starts at the selected answer's preceding question, preserving its photos.
+    @discardableResult func prepareRetry(sessionID: UUID, messageID: UUID) -> Bool {
+        guard let s = sessions.firstIndex(where: { $0.id == sessionID }),
+              let m = sessions[s].messages.firstIndex(where: { $0.id == messageID }),
+              sessions[s].messages[m].role == "assistant",
+              let question = sessions[s].messages[..<m].lastIndex(where: { $0.role == "user" }) else { return false }
+        sessions[s].messages.removeSubrange((question + 1)...)
+        save()
+        return true
+    }
+    func exportBackup() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("AIChat-backup-\(UUID().uuidString).json")
+        try JSONEncoder().encode(sessions).write(to: url, options: .atomic)
+        return url
+    }
+    @discardableResult func importBackup(_ data: Data) throws -> Int {
+        let imported = try JSONDecoder().decode([ChatSession].self, from: data)
+        var known = Set(sessions.map(\.id))
+        let additions = imported.filter { known.insert($0.id).inserted }
+        sessions.append(contentsOf: additions)
+        sessions.sort { if $0.isPinned != $1.isPinned { return $0.isPinned }; return $0.createdAt > $1.createdAt }
+        if currentId == nil { currentId = sessions.first?.id }
+        saveNow()
+        return additions.count
     }
     private var saveWork: DispatchWorkItem?
     func save() {
