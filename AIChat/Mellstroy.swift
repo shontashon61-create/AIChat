@@ -1,7 +1,10 @@
 import SwiftUI
+import UIKit
 
 enum Mellstroy {
-    static let accent = Color(red: 1.0, green: 0.62, blue: 0.04)
+    static let accent = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red: 1, green: 0.62, blue: 0.24, alpha: 1) : UIColor(red: 0.69, green: 0.25, blue: 0.03, alpha: 1)
+    })
     static let accent2 = Color(red: 0.98, green: 0.20, blue: 0.32)
     static let dark = Color(red: 0.08, green: 0.05, blue: 0.02)
     static let wallpapers = ["Градиент", "Мемы", "Тёмный стрим", "Выкл"]
@@ -57,7 +60,7 @@ struct MellWallpaperView: View {
         ZStack {
             if style != "Выкл" {
                 Color(.systemBackground)
-                Mellstroy.accent.opacity(colorScheme == .dark ? 0.05 : 0.035)
+                LinearGradient(colors: [Mellstroy.accent.opacity(colorScheme == .dark ? 0.09 : 0.07), Color(.systemBackground)], startPoint: .topLeading, endPoint: .bottomTrailing)
                 if style == "Мемы" || style == "Тёмный стрим" {
                     VStack(spacing: 56) {
                         ForEach(0..<6, id: \.self) { row in

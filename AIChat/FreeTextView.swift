@@ -45,12 +45,16 @@ enum FreeParser {
             var toks = line.split(separator: " ").map(String.init)
             guard let cmd = toks.first?.lowercased() else { continue }
             toks.removeFirst()
-            let nums = toks.compactMap { Double($0) }
-            var words = toks.filter { Double($0) == nil }
-            if cmd == "base" {
-                base = toks.joined(separator: " ")
-                continue
+            if cmd == "base" { base = toks.joined(separator: " "); continue }
+            // Only leading tokens are geometry; numbers inside labels remain text.
+            var nums: [Double] = []
+            while let first = toks.first, let number = Double(first) {
+                guard number.isFinite else { break }
+                nums.append(min(200, max(-100, number)))
+                toks.removeFirst()
             }
+            if toks.first.flatMap(Double.init)?.isFinite == false { continue }
+            var words = toks
             var color = "primary"
             if let first = words.first, colors.contains(first.lowercased()) {
                 color = first
@@ -66,15 +70,15 @@ enum FreeParser {
                 var size = 16.0
                 if nums.count == 3 { size = nums[2] }
                 if nums.count >= 4 { rot = nums[2]; size = nums[3] }
-                items.append(FreeItem(kind: cmd, x: nums.count > 0 ? nums[0] : 50, y: nums.count > 1 ? nums[1] : 50, rot: rot, size: size, color: color, style: style, text: words.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: "\""))))
+                items.append(FreeItem(kind: cmd, x: nums.count > 0 ? nums[0] : 50, y: nums.count > 1 ? nums[1] : 50, rot: rot, size: min(48, max(10, size)), color: color, style: style, text: words.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: "\""))))
             } else if cmd == "arrow" || cmd == "line" || cmd == "underline" {
                 var st = style
                 if let first = words.first, ["dashed", "dash", "dotted", "dot", "wave", "wavy"].contains(first.lowercased()) { st = first; words.removeFirst() }
                 if nums.count >= 4 { items.append(FreeItem(kind: cmd, x: nums[0], y: nums[1], x2: nums[2], y2: nums[3], color: color, style: st)) }
             } else if cmd == "circle" {
-                if nums.count >= 3 { items.append(FreeItem(kind: cmd, x: nums[0], y: nums[1], r: nums[2], color: color)) }
+                if nums.count >= 3 { items.append(FreeItem(kind: cmd, x: nums[0], y: nums[1], r: abs(nums[2]), color: color)) }
             } else if cmd == "rect" || cmd == "box" || cmd == "hl" || cmd == "highlight" {
-                if nums.count >= 4 { items.append(FreeItem(kind: cmd, x: nums[0], y: nums[1], w: nums[2], h: nums[3], color: color, text: words.joined(separator: " "))) }
+                if nums.count >= 4 { items.append(FreeItem(kind: cmd, x: nums[0], y: nums[1], w: abs(nums[2]), h: abs(nums[3]), color: color, text: words.joined(separator: " "))) }
             }
         }
         return (base, items)

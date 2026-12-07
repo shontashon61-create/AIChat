@@ -51,7 +51,8 @@ enum Exporter {
 }
 
 struct PhotoPDFView: View {
-    @State private var photos: [UIImage] = []
+    private struct Page: Identifiable { let id = UUID(); var image: UIImage }
+    @State private var photos: [Page] = []
     @State private var showPicker = false
     @State private var document: URL?
     @State private var sharing = false
@@ -60,18 +61,18 @@ struct PhotoPDFView: View {
             Section("Фото → PDF") {
                 Text("Страницы сохранят пропорции и порядок выбора. Поверни или удали лишнюю страницу перед экспортом.").font(.caption).foregroundStyle(.secondary)
                 Button("Добавить страницы") { showPicker = true }
-                ForEach(Array(photos.indices), id: \.self) { index in
+                ForEach(photos) { page in
                     HStack {
-                        Image(uiImage: photos[index]).resizable().scaledToFit().frame(width: 80, height: 110)
-                        Text("Страница \(index + 1)")
+                        Image(uiImage: page.image).resizable().scaledToFit().frame(width: 80, height: 110)
+                        Text("Страница \((photos.firstIndex(where: { $0.id == page.id }) ?? 0) + 1)")
                         Spacer()
-                        Button("Повернуть") { photos[index] = rotate(photos[index]) }.buttonStyle(.borderless)
+                        Button("Повернуть") { if let index = photos.firstIndex(where: { $0.id == page.id }) { photos[index].image = rotate(photos[index].image) } }.buttonStyle(.borderless)
                     }
                 }.onDelete { photos.remove(atOffsets: $0) }.onMove { photos.move(fromOffsets: $0, toOffset: $1) }
-                Button("Создать PDF") { document = QuickTools.pdfFromImages(images: photos); sharing = document != nil }.disabled(photos.isEmpty)
+                Button("Создать PDF") { document = QuickTools.pdfFromImages(images: photos.map(\.image)); sharing = document != nil }.disabled(photos.isEmpty)
             }
         }.navigationTitle("Фото в PDF").toolbar { EditButton() }
-        .sheet(isPresented: $showPicker) { PhotoPicker { data, _, _ in if let image = UIImage(data: data) { photos.append(image) } } }
+        .sheet(isPresented: $showPicker) { PhotoPicker { data, _, _ in if let image = UIImage(data: data) { photos.append(Page(image: image)) } } }
         .sheet(isPresented: $sharing) { if let document { ShareSheet(items: [document]) } }
     }
     private func rotate(_ image: UIImage) -> UIImage {
