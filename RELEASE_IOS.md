@@ -1,5 +1,12 @@
 # AIChat — iPhone update
 
+## Saved providers
+- Add, edit and delete named OpenAI-compatible provider profiles in Settings.
+- Each profile retains its endpoint, API key, selected model, checking model and cached model list.
+- Switch providers from the chat model menu; selection survives app relaunch.
+- The existing single-provider configuration migrates automatically.
+- A response from an old model-list request cannot overwrite another provider's models.
+
 ## Everyday use
 - Text and photo drafts survive chat switching and relaunch.
 - Retry targets the selected answer's original question, including its photos.

@@ -173,6 +173,7 @@ struct ChatView: View {
     }
     func startAssistantReply() {
         let history = session.messages
+        let providerID = settings.activeProviderID
         let request: URLRequest
         do { request = try APIClient.chatRequest(settings: settings, messages: history) }
         catch { errorText = error.localizedDescription; return }
@@ -207,7 +208,7 @@ struct ChatView: View {
                     if !spoken.isEmpty, let question = history.last(where: { $0.role == "user" }) {
                         FinalTools.archiveSave(subject: subject, text: question.content, answer: spoken)
                     }
-                    if settings.verifyAnswers, history.last?.attachments.isEmpty == true,
+                    if settings.activeProviderID == providerID, settings.verifyAnswers, history.last?.attachments.isEmpty == true,
                        let verdict = await APIClient.verifyAnswer(settings: settings, question: history.last?.content ?? "", answer: spoken),
                        !Task.isCancelled, generationID == runID {
                         store.updateMessage(sessionID: sessionID, messageID: reply.id) { $0.content += "\n\n" + verdict }
