@@ -98,6 +98,9 @@ check(imported == 2 && duplicates == 0, "Backup import adds chats without duplic
 let beforeInvalidImport = importStore.sessions
 do { _ = try importStore.importBackup(Data("broken".utf8)); fatalError("Invalid backup accepted") } catch {}
 check(importStore.sessions == beforeInvalidImport, "Invalid backup leaves history intact")
+let stringModels = try JSONDecoder().decode(ModelsResponse.self, from: Data("{\"data\":[\"model-a\",\"model-b\"]}".utf8))
+check(stringModels.data.count == 2, "String model lists supported")
+do { _ = try JSONDecoder().decode(ModelsResponse.self, from: Data("{\"unexpected\":[]}".utf8)); fatalError("Malformed model list accepted") } catch {}
 if case .delta(let content, _, let reason) = try StreamEvent.parse("{\"choices\":[{\"delta\":{\"content\":\"last\"},\"finish_reason\":\"length\"}]}") {
     check(content == "last" && reason == "length", "Final content preserves finish reason")
     do { try APIClient.validateFinish(reason); fatalError("Truncation ignored") }

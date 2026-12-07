@@ -21,7 +21,11 @@ struct SettingsView: View {
                     Button { Task { await APIClient.fetchModels(settings: settings); testResult = settings.connectionOK == true ? "Подключение OK, моделей: \(settings.availableModels.count)" : (settings.modelsError ?? "Ошибка") } } label: { HStack { if settings.isLoadingModels { ProgressView() }; Text("Проверить подключение и обновить модели") } }.disabled(settings.isLoadingModels)
                     if let r = testResult { Text(r).font(.caption).foregroundStyle(settings.connectionOK == true ? .green : .red) }
                     if let e = settings.modelsError { Text(e).foregroundStyle(.red).font(.caption) }
-                    Picker("Модель", selection: $settings.selectedModel) { Text("Не выбрана").tag(""); ForEach(settings.availableModels) { Text($0.id).tag($0.id) } }
+                    Picker("Модель", selection: $settings.selectedModel) {
+                        Text("Не выбрана").tag("")
+                        if !settings.selectedModel.isEmpty && !settings.availableModels.contains(where: { $0.id == settings.selectedModel }) { Text(settings.selectedModel).tag(settings.selectedModel) }
+                        ForEach(settings.availableModels) { Text($0.id).tag($0.id) }
+                    }
                     TextField("Или точный ID модели", text: $settings.selectedModel).textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
                 Section("Мои учебники") {

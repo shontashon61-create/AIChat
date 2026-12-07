@@ -29,8 +29,9 @@ jobs:
           APP=simulator/Build/Products/Debug-iphonesimulator/AIChat.app
           BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")
           xcrun simctl install "$DEVICE" "$APP"
-          xcrun simctl launch "$DEVICE" "$BUNDLE"
-          xcrun simctl io "$DEVICE" screenshot simulator-launch.png
+          SIMCTL_CHILD_AICHAT_VISUAL_CHECK=1 xcrun simctl launch --console "$DEVICE" "$BUNDLE"
+          DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE" data)
+          cp "$DATA/Documents/visual-check.png" simulator-launch.png
       - uses: actions/upload-artifact@v4
         if: always()
         with:

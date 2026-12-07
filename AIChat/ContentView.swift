@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @EnvironmentObject var settings: SettingsStore
@@ -30,7 +31,28 @@ struct ContentView: View {
         .sheet(isPresented: $showMesh) { MeshView() }
         .sheet(isPresented: $showTools) { NavigationStack { SchoolToolsView() } }
         .alert("История чатов", isPresented: Binding(get: { store.storageError != nil }, set: { if !$0 { store.storageError = nil } })) { Button("Понятно") { store.storageError = nil } } message: { Text(store.storageError ?? "") }
-        .task { if store.sessions.isEmpty { _ = store.newChat() }; await APIClient.fetchModels(settings: settings) }
+        .task {
+            if store.sessions.isEmpty { _ = store.newChat() }
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["AICHAT_VISUAL_CHECK"] == "1" {
+                settings.selectedModel = "Проверка интерфейса"
+                settings.schoolFormat = "Ответы с решением"
+                var chat = store.current ?? store.newChat()
+                chat.messages = [ChatMessage(role: "user", content: "Подчеркни: Кошка спит. Покажи схему клетки."), ChatMessage(role: "assistant", content: "[[u:Кошка]] [[ud:спит]].\n\n```scheme\nКлетка -> Ядро\n```\n\n[[box:Ответ: ядро хранит наследственную информацию.]]")]
+                store.update(chat)
+                // Allow layout and TextKit drawing to finish before the CI screenshot.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                          let window = scene.windows.first(where: { $0.isKeyWindow }) else { exit(2) }
+                    let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+                    let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("visual-check.png")
+                    do { try image.pngData()!.write(to: url); exit(0) } catch { exit(3) }
+                }
+                return
+            }
+            #endif
+            await APIClient.fetchModels(settings: settings)
+        }
     }
 }
 

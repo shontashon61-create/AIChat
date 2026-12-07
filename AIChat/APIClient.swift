@@ -7,7 +7,7 @@ struct ModelsResponse: Decodable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if let items = try? c.decode([ModelItem].self, forKey: .data) { data = items }
         else if let strs = try? c.decode([String].self, forKey: .data) { data = strs.map { ModelItem(id: $0) } }
-        else { data = [] }
+        else { throw DecodingError.dataCorruptedError(forKey: .data, in: c, debugDescription: "Сервер вернул неизвестный формат списка моделей") }
     }
 }
 struct ModelItem: Decodable { let id: String }
@@ -86,13 +86,17 @@ class APIClient {
         if verdict.uppercased().hasPrefix("ВЕРНО") { return "✅ Проверено второй моделью (" + checker + "): верно." }
         return "⚠️ Проверка второй моделью (" + checker + "): " + verdict
     }
-    static func fetchModels(settings: SettingsStore) async {
+    @MainActor static func fetchModels(settings: SettingsStore) async {
+        guard !settings.isLoadingModels else { return }
+        let endpoint = settings.cleanBaseURL
+        let key = settings.apiKey
+        defer { settings.isLoadingModels = false }
         await MainActor.run { settings.isLoadingModels = true; settings.modelsError = nil; settings.connectionOK = nil }
         do {
-            guard let url = URL(string: settings.cleanBaseURL + "/models") else { throw URLError(.badURL) }
+            guard let url = URL(string: endpoint + "/models") else { throw URLError(.badURL) }
             var req = URLRequest(url: url, timeoutInterval: 30)
             req.httpMethod = "GET"
-            if !settings.apiKey.isEmpty { req.setValue("Bearer \(settings.apiKey)", forHTTPHeaderField: "Authorization") }
+            if !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             guard http.statusCode == 200 else {
@@ -100,15 +104,17 @@ class APIClient {
                 throw NSError(domain: "API", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode): \(String(body.prefix(300)))"])
             }
             let decoded = try JSONDecoder().decode(ModelsResponse.self, from: data)
-            let models = decoded.data.map { AIModel(id: $0.id) }.sorted { $0.id < $1.id }
+            let models = Set(decoded.data.map(\.id).filter { !$0.isEmpty }).map { AIModel(id: $0) }.sorted { $0.id < $1.id }
+            guard endpoint == settings.cleanBaseURL, key == settings.apiKey else { return }
             await MainActor.run {
                 settings.availableModels = models
                 settings.connectionOK = true
-                if models.isEmpty { settings.modelsError = "Сервер вернул пустой список моделей" }
-                if settings.selectedModel.isEmpty || !models.contains(where: { $0.id == settings.selectedModel }) { settings.selectedModel = models.first(where: { let id = $0.id.lowercased(); return !id.contains("image") && !id.contains("audio") && !id.contains("tts") })?.id ?? models.first?.id ?? "" }
+                if models.isEmpty { settings.modelsError = "Сервер вернул пустой список моделей"; settings.connectionOK = false }
+                if settings.selectedModel.isEmpty { settings.selectedModel = models.first(where: { let id = $0.id.lowercased(); return !id.contains("image") && !id.contains("audio") && !id.contains("tts") })?.id ?? models.first?.id ?? "" }
                 settings.isLoadingModels = false
             }
         } catch {
+            guard endpoint == settings.cleanBaseURL, key == settings.apiKey else { return }
             await MainActor.run { settings.modelsError = error.localizedDescription; settings.connectionOK = false; settings.isLoadingModels = false }
         }
     }
