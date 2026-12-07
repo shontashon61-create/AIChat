@@ -4,7 +4,7 @@
 
 Swift regression executable (`Tests/run-swift.sh`, macOS): legacy history defaults, round-trip persistence, message ownership, deleted-session callbacks, damaged-file recovery, stream parsing/errors, final-chunk truncation, answer-mode precedence, image-caption payload, arithmetic edge cases.
 
-Python/Qt (`python -m unittest discover -s Windows -p test_app.py -v`): nine checks covering 401 without retry, partial-stream preservation, SSE and JSON completion, truncation, 15-attempt cap, captions/modes, atomic writes, a real localhost HTTP/SSE round trip, and UI switching/cancellation/editing/rendering.
+Python/Qt (`python -m unittest discover -s Windows -p test_app.py -v`): ten checks covering 401 without retry, partial-stream preservation, SSE and JSON completion, truncation, 15-attempt cap, captions/modes, atomic writes, a real localhost HTTP/SSE round trip, UI switching/cancellation/editing/rendering, and multipage PDF export with the final line retained.
 
 Windows source smoke check: native Qt window and embedded Chromium loaded a local page successfully. The check writes machine-readable results and a screenshot to an isolated data directory. No real API key or МЭШ session is used in tests.
 

@@ -11,7 +11,7 @@
 
 ## Checks
 
-Windows: nine automated regression checks pass, including localhost HTTP/SSE and native UI checks. Packaged executable launches successfully and loads a local page in bundled QtWebEngine.
+Windows: ten automated regression checks pass, including localhost HTTP/SSE, native UI checks and a multipage PDF with its final line retained. Packaged executable launches successfully and loads a local page in bundled QtWebEngine.
 
 ## Installation
 

@@ -91,6 +91,24 @@ class Checks(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['text'], 'Русский')
         self.assertEqual(list(path.parent.glob('*.tmp')), [])
 
+    def test_long_pdf_has_multiple_pages(self):
+        from PySide6.QtGui import QTextDocument, QPageSize
+        from PySide6.QtPrintSupport import QPrinter
+        from PySide6.QtPdf import QPdfDocument
+        destination = Path(temporary.name) / 'long-answer.pdf'
+        document = QTextDocument()
+        document.setPlainText('\n'.join(f'{i}. Проверка длинного ответа без обрезания.' for i in range(400)))
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+        printer.setOutputFileName(str(destination))
+        printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+        document.print_(printer)
+        pdf = QPdfDocument()
+        self.assertEqual(pdf.load(str(destination)), QPdfDocument.Error.None_)
+        self.assertGreater(pdf.pageCount(), 1)
+        self.assertIn('399.', pdf.getAllText(pdf.pageCount()-1).text())
+        pdf.close()
+
     def test_real_http_transport(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         captured = []
