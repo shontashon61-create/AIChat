@@ -41,7 +41,7 @@ check(recovered.sessions.count == 1 && recovered.storageError != nil, "Partial r
 let recoveryFiles = try FileManager.default.contentsOfDirectory(atPath: directory.path)
 check(recoveryFiles.contains { $0.hasPrefix("chats-recovery-") }, "Recovery preserves source bytes")
 
-if case .delta(let content, let reasoning) = try StreamEvent.parse("{\"choices\":[{\"delta\":{\"content\":\"42\",\"reasoning_content\":\"check\"}}]}") {
+if case .delta(let content, let reasoning, _) = try StreamEvent.parse("{\"choices\":[{\"delta\":{\"content\":\"42\",\"reasoning_content\":\"check\"}}]}") {
     check(content == "42" && reasoning == "check", "Content and reasoning parsing")
 } else { fatalError("Missing delta") }
 for payload in ["not-json", "{\"error\":{\"message\":\"bad key\",\"code\":401}}", "{\"choices\":[{\"finish_reason\":\"length\"}]}"] {
@@ -76,3 +76,8 @@ check(FractionCalc.add(1, 0, 1, 3).contains("нулю"), "Zero denominator rejec
 check(FractionCalc.percent(of: 12.5, p: 2.5).contains("0,3125"), "Decimal percent preserved")
 check(!FractionCalc.percent(of: .infinity, p: 2).isEmpty, "Nonfinite input rejected safely")
 print("ALL REGRESSION CHECKS PASSED")
+if case .delta(let content, _, let reason) = try StreamEvent.parse("{\"choices\":[{\"delta\":{\"content\":\"last\"},\"finish_reason\":\"length\"}]}") {
+    check(content == "last" && reason == "length", "Final content preserves finish reason")
+    do { try APIClient.validateFinish(reason); fatalError("Truncation ignored") }
+    catch is APIError { print("PASS: Final chunk truncation reported") }
+} else { fatalError("Final content lost") }

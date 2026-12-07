@@ -66,7 +66,7 @@ enum FreeParser {
                 var size = 16.0
                 if nums.count == 3 { size = nums[2] }
                 if nums.count >= 4 { rot = nums[2]; size = nums[3] }
-                items.append(FreeItem(kind: cmd, x: nums.count > 0 ? nums[0] : 50, y: nums.count > 1 ? nums[1] : 50, rot: rot, size: size, color: color, style: style, text: words.joined(separator: " ")))
+                items.append(FreeItem(kind: cmd, x: nums.count > 0 ? nums[0] : 50, y: nums.count > 1 ? nums[1] : 50, rot: rot, size: size, color: color, style: style, text: words.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: "\""))))
             } else if cmd == "arrow" || cmd == "line" || cmd == "underline" {
                 var st = style
                 if let first = words.first, ["dashed", "dash", "dotted", "dot", "wave", "wavy"].contains(first.lowercased()) { st = first; words.removeFirst() }
@@ -98,7 +98,26 @@ struct FreeCanvasView: View {
                         } else if it.kind == "circle" {
                             Circle().stroke(FreeColor.from(it.color), lineWidth: 2).frame(width: geo.size.width * CGFloat(it.r / 100) * 2, height: geo.size.width * CGFloat(it.r / 100) * 2).position(x: geo.size.width * CGFloat(it.x / 100), y: geo.size.height * CGFloat(it.y / 100))
                         } else if it.kind == "arrow" || it.kind == "line" || it.kind == "underline" {
-                            Path { p in p.move(to: CGPoint(x: geo.size.width * CGFloat(it.x / 100), y: geo.size.height * CGFloat(it.y / 100))); p.addLine(to: CGPoint(x: geo.size.width * CGFloat(it.x2 / 100), y: geo.size.height * CGFloat(it.y2 / 100))) }.stroke(FreeColor.from(it.color), style: StrokeStyle(lineWidth: 2, dash: it.style == "dashed" || it.style == "dash" ? [7, 5] : it.style == "dotted" || it.style == "dot" ? [2, 5] : it.style == "wave" || it.style == "wavy" ? [4, 3] : []))
+                            Path { p in
+                                let start = CGPoint(x: geo.size.width * CGFloat(it.x / 100), y: geo.size.height * CGFloat(it.y / 100))
+                                let end = CGPoint(x: geo.size.width * CGFloat(it.x2 / 100), y: geo.size.height * CGFloat(it.y2 / 100))
+                                let dx = end.x - start.x, dy = end.y - start.y
+                                let length = max(1, hypot(dx, dy))
+                                p.move(to: start)
+                                if it.style == "wave" || it.style == "wavy" {
+                                    for step in 1...max(1, Int(length)) {
+                                        let t = CGFloat(step) / length
+                                        let wave = sin(CGFloat(step) * .pi / 5) * 2
+                                        p.addLine(to: CGPoint(x: start.x + dx * t - dy / length * wave, y: start.y + dy * t + dx / length * wave))
+                                    }
+                                } else { p.addLine(to: end) }
+                                if it.kind == "arrow" {
+                                    let angle = atan2(dy, dx)
+                                    p.move(to: CGPoint(x: end.x - 9 * cos(angle - .pi / 6), y: end.y - 9 * sin(angle - .pi / 6)))
+                                    p.addLine(to: end)
+                                    p.addLine(to: CGPoint(x: end.x - 9 * cos(angle + .pi / 6), y: end.y - 9 * sin(angle + .pi / 6)))
+                                }
+                            }.stroke(FreeColor.from(it.color), style: StrokeStyle(lineWidth: 2, dash: it.style == "dashed" || it.style == "dash" ? [7, 5] : it.style == "dotted" || it.style == "dot" ? [2, 5] : []))
                         } else if it.kind == "rect" || it.kind == "box" {
                             Rectangle().stroke(FreeColor.from(it.color), lineWidth: 2).frame(width: geo.size.width * CGFloat(it.w / 100), height: geo.size.height * CGFloat(it.h / 100)).position(x: geo.size.width * CGFloat((it.x + it.w / 2) / 100), y: geo.size.height * CGFloat((it.y + it.h / 2) / 100))
                         } else if it.kind == "hl" || it.kind == "highlight" {

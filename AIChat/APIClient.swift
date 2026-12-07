@@ -29,7 +29,7 @@ struct APIError: LocalizedError {
 
 /// Decodes one OpenAI-compatible SSE data event. Protocol failures are explicit.
 enum StreamEvent {
-    case delta(content: String, thinking: String)
+    case delta(content: String, thinking: String, finishReason: String?)
     case done
     case metadata
 
@@ -54,7 +54,7 @@ enum StreamEvent {
         }
         let content = delta["content"] as? String ?? ""
         let thinking = (delta["reasoning_content"] ?? delta["reasoning"] ?? delta["thinking"]) as? String ?? ""
-        if !content.isEmpty || !thinking.isEmpty { return .delta(content: content, thinking: thinking) }
+        if !content.isEmpty || !thinking.isEmpty { return .delta(content: content, thinking: thinking, finishReason: choice["finish_reason"] as? String) }
         if let reason = choice["finish_reason"] as? String {
             if reason == "length" { throw APIError(message: "Ответ обрезан лимитом модели (1005).", retryable: false, code: 1005) }
             if reason == "content_filter" { throw APIError(message: "Провайдер остановил ответ фильтром (1006).", retryable: false, code: 1006) }
@@ -121,7 +121,7 @@ class APIClient {
         if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { apiMessages.append(["role": "system", "content": prompt]) }
         for m in trimmed {
             if m.role == "user" && !m.attachments.isEmpty {
-                let instruction = m.content + (m.attachments.count > 1 ? "\nФото несколько: решай все как один список по порядку фото, нумеруй сам №1, №2." : "") + "\nВажно: если ты не уверен на 90%, что на фото именно это задание и ты точно прочитал его номер, условие, числа и все варианты ответа — не решай догадку. Напиши: «Непонятно именно это задание» и укажи, что именно нечитаемо и какой угол или часть переснять крупнее."
+                let instruction = m.content + (m.attachments.count > 1 ? "\nФото несколько: сохраняй исходные номера и порядок фото. Если пользователь указал конкретные номера, решай только их." : "") + "\nВажно: если ты не уверен на 90%, что на фото именно это задание и ты точно прочитал его номер, условие, числа и все варианты ответа — не решай догадку. Напиши: «Непонятно именно это задание» и укажи, что именно нечитаемо и какой угол или часть переснять крупнее."
                 var parts: [[String: Any]] = [["type": "text", "text": instruction]]
                 for a in m.attachments where a.kind == "image" { parts.append(["type": "image_url", "image_url": ["url": "data:\(a.mimeType);base64,\(a.base64)"]]) }
                 apiMessages.append(["role": "user", "content": parts])
@@ -159,9 +159,11 @@ class APIClient {
             let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
             guard !payload.isEmpty else { continue }
             switch try StreamEvent.parse(payload) {
-            case .delta(let content, let thinking):
+            case .delta(let content, let thinking, let reason):
                 if !thinking.isEmpty { await onThinking(thinking) }
                 if !content.isEmpty { receivedContent = true; await onContent(content) }
+                try validateFinish(reason)
+                if reason != nil { finished = true }
             case .done: finished = true
             case .metadata: break
             }
@@ -169,9 +171,10 @@ class APIClient {
         }
         if !jsonBody.isEmpty {
             switch try StreamEvent.parse(jsonBody) {
-            case .delta(let content, let thinking):
+            case .delta(let content, let thinking, let reason):
                 if !thinking.isEmpty { await onThinking(thinking) }
                 if !content.isEmpty { receivedContent = true; await onContent(content) }
+                try validateFinish(reason)
                 finished = true
             case .done: finished = true
             case .metadata: break
@@ -180,5 +183,9 @@ class APIClient {
         try Task.checkCancellation()
         guard receivedContent else { throw APIError(message: "Модель не прислала текст ответа (1004).", retryable: true, code: 1004) }
         guard finished else { throw APIError(message: "Поток оборвался. Ответ сохранён не полностью (1007).", retryable: true, code: 1007) }
+    }
+    static func validateFinish(_ reason: String?) throws {
+        if reason == "length" { throw APIError(message: "Ответ обрезан лимитом модели (1005).", retryable: false, code: 1005) }
+        if reason == "content_filter" { throw APIError(message: "Провайдер остановил ответ фильтром (1006).", retryable: false, code: 1006) }
     }
 }

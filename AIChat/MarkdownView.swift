@@ -58,7 +58,77 @@ struct AnnotatedTextView: View {
         return Text(attr)
     }
     var body: some View {
-        parseRuns(text).reduce(Text(""), { acc, run in acc + styled(run) })
+        if text.contains("[[") {
+            NotebookAnnotatedText(runs: parseRuns(text))
+        } else {
+            Text((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text))
+        }
+    }
+}
+
+private extension NSAttributedString.Key {
+    static let notebookMark = NSAttributedString.Key("AIChat.NotebookMark")
+}
+
+/// TextKit supplies glyph rectangles, so marks remain attached to wrapped words.
+final class NotebookTextView: UITextView {
+    override func draw(_ rect: CGRect) {
+        super.draw(rect)
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        context.setStrokeColor(UIColor.label.cgColor)
+        context.setLineWidth(1.2)
+        textStorage.enumerateAttribute(.notebookMark, in: NSRange(location: 0, length: textStorage.length)) { value, range, _ in
+            guard let mark = value as? String else { return }
+            let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            layoutManager.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: textContainer) { bounds, _ in
+                let box = bounds.offsetBy(dx: self.textContainerInset.left, dy: self.textContainerInset.top)
+                context.saveGState()
+                if mark == "circ" { context.strokeEllipse(in: box.insetBy(dx: -1, dy: 0)) }
+                else if mark == "box" { context.stroke(box.insetBy(dx: -1, dy: 0)) }
+                else {
+                    let y = box.maxY - 1
+                    if mark == "dot" { context.setLineDash(phase: 0, lengths: [2, 3]) }
+                    if mark == "dash" { context.setLineDash(phase: 0, lengths: [8, 3, 2, 3]) }
+                    context.move(to: CGPoint(x: box.minX, y: y))
+                    if mark == "wave" {
+                        var x = box.minX
+                        while x < box.maxX { context.addLine(to: CGPoint(x: x, y: y + sin((x - box.minX) * .pi / 4) * 1.5)); x += 0.5 }
+                    } else { context.addLine(to: CGPoint(x: box.maxX, y: y)) }
+                    context.strokePath()
+                    if mark == "ud" { context.move(to: CGPoint(x: box.minX, y: y - 3)); context.addLine(to: CGPoint(x: box.maxX, y: y - 3)); context.strokePath() }
+                }
+                context.restoreGState()
+            }
+        }
+    }
+}
+
+struct NotebookAnnotatedText: UIViewRepresentable {
+    let runs: [AnnotatedRun]
+    func makeUIView(context: Context) -> NotebookTextView {
+        let view = NotebookTextView()
+        view.isEditable = false; view.isScrollEnabled = false; view.backgroundColor = .clear
+        view.textContainerInset = UIEdgeInsets(top: 3, left: 3, bottom: 5, right: 3)
+        view.textContainer.lineFragmentPadding = 0
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return view
+    }
+    func updateUIView(_ view: NotebookTextView, context: Context) {
+        let output = NSMutableAttributedString(string: "")
+        let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = 6
+        for run in runs {
+            let font = UIFont.preferredFont(forTextStyle: .body)
+            var attributes: [NSAttributedString.Key: Any] = [.font: run.bold ? UIFont.boldSystemFont(ofSize: font.pointSize) : font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph]
+            if ["u", "ud", "dot", "wave", "dash", "circ", "box"].contains(run.mark) { attributes[.notebookMark] = run.mark }
+            if run.mark == "hl" { attributes[.backgroundColor] = UIColor.systemYellow.withAlphaComponent(0.35) }
+            if run.mark == "strike" { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            output.append(NSAttributedString(string: run.text, attributes: attributes))
+        }
+        view.attributedText = output; view.setNeedsDisplay()
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: NotebookTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
     }
 }
 
